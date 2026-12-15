@@ -1,0 +1,40 @@
+Optional models
+
+The Voxwing app does not bundle machine learning weights. If you choose
+Download in Speech settings, the following separate licenses apply. Voxwing
+uses the files provided by Fluid Inference without further modification.
+
+Community-1 speaker diarization
+
+The selected Community-1 components are licensed under Creative Commons
+Attribution 4.0 International. Credit goes to pyannote, WeSpeaker, BUT
+Speech@FIT and Fluid Inference. The Core ML conversion by Fluid Inference
+uses fixed and enumerated shapes, mixed precision and a separate filter bank.
+https://creativecommons.org/licenses/by/4.0/
+https://huggingface.co/FluidInference/speaker-diarization-coreml/blob/7eab74f3463c736418d0eb10296261ae581146c9/NOTICE.md
+https://huggingface.co/FluidInference/speaker-diarization-coreml/blob/7eab74f3463c736418d0eb10296261ae581146c9/README.md#citations
+
+Alexis Plaquet and Hervé Bredin. "Powerset multi-class cross entropy loss
+for neural speaker diarization." INTERSPEECH, 2023.
+
+Hongji Wang, Chengdong Liang, Shuai Wang, Zhengyang Chen, Binbin Zhang,
+Xu Xiang, Yanlei Deng and Yanmin Qian. "Wespeaker: A research and production
+oriented speaker embedding learning toolkit." ICASSP, 2023, pp. 1-5, IEEE.
+
+Federico Landini, Jan Profant, Mireia Diez and Lukas Burget. "Bayesian HMM
+clustering of x-vector sequences (VBx) in speaker diarization: theory,
+implementation and analysis on standard tasks." Computer Speech & Language,
+2022.
+
+Parakeet multilingual transcription
+
+NVIDIA Parakeet TDT 0.6B v3 model weights are licensed under Creative
+Commons Attribution 4.0 International. The Core ML conversion and INT8-v2
+encoder quantization are by Fluid Inference.
+https://creativecommons.org/licenses/by/4.0/
+https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3
+https://huggingface.co/FluidInference/parakeet-tdt-0.6b-v3-coreml/tree/7dd20fe6b1797d35f5e3307e8b1732d9a178edfe
+
+The FluidAudio runtime is distributed under Apache 2.0. Its license and the
+VBx and fastcluster notices accompany this document.
+https://github.com/FluidInference/FluidAudio/tree/v0.18.7

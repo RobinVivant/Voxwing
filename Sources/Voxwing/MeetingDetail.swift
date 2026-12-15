@@ -1,0 +1,215 @@
+import FinchEngine
+import SwiftUI
+
+struct MeetingDetail: View {
+    @Bindable var app: Workspace
+    let note: Meeting
+    private var live: LiveSession? { app.session?.id == note.id ? app.session : nil }
+    private var busy: Bool { app.busy[note.id] != nil }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            header.padding(.bottom, 16)
+            HStack(spacing: 16) {
+                Picker("Page", selection: $app.tab) {
+                    ForEach(MeetingTab.allCases) { tab in Text(tab.rawValue).tag(tab) }
+                }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 380)
+                Spacer(minLength: 0)
+                if live == nil {
+                    if app.tab == .transcript && !note.tracks.isEmpty {
+                        Button("Transcribe", systemImage: "waveform") { app.sheet = .transcribe(note.id) }
+                            .buttonStyle(.glass).disabled(busy)
+                    } else if app.tab != .ask {
+                        Button("Summarize", systemImage: "sparkles") { app.sheet = .recap(note.id) }
+                            .buttonStyle(.glass).disabled(busy)
+                    }
+                }
+            }.controlSize(.large).padding(.bottom, 15)
+            if let message = app.busy[note.id] {
+                JobStatus(app: app, id: note.id, text: message).padding(.bottom, 12)
+            }
+            if !note.warnings.isEmpty {
+                IssuesView(app: app, note: note).padding(.bottom, 10)
+            }
+            if let live { CaptureControls(app: app, live: live).padding(.bottom, 12) }
+            Divider()
+            Group {
+                switch app.tab {
+                case .summary: SummaryView(app: app, note: note)
+                case .transcript: TranscriptView(app: app, note: note, live: live)
+                case .notes: Notepad(app: app, note: note, live: live)
+                case .ask: AskView(app: app, note: note)
+                }
+            }.frame(maxWidth: .infinity, maxHeight: .infinity)
+            if !note.tracks.isEmpty && live == nil {
+                PlaybackBar(app: app, note: note, player: app.player).padding(.vertical, 12)
+            }
+        }
+        .padding(.horizontal, 30).padding(.top, 18)
+        .frame(maxWidth: 925, maxHeight: .infinity)
+    }
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .center, spacing: 11) {
+                SourceBadge(note: note, size: 43)
+                VStack(alignment: .leading, spacing: 5) {
+                    Button { app.sheet = .organize(note.id) } label: {
+                        Text(note.title).font(.system(size: 25, weight: .bold)).multilineTextAlignment(.leading).lineLimit(2)
+                    }.buttonStyle(.plain).help("Edit title, tags and privacy")
+                    HStack(spacing: 6) {
+                        Text(note.displaySource)
+                        Text("·")
+                        Text(note.startedAt.formatted(.dateTime.month(.abbreviated).day().hour().minute()))
+                        if note.duration > 0 && live == nil { Text("·"); Text(note.shortDuration) }
+                        if note.localOnly { Image(systemName: "lock.fill").help("Private meeting") }
+                        if app.agentStatus && note.agentReadable { Image(systemName: "terminal").help("Shared with local agents") }
+                    }.font(.callout).foregroundStyle(.secondary).lineLimit(1)
+                }
+                Spacer(minLength: 0)
+                if note.tags.count > 0 {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 4) {
+                            ForEach(note.tags.prefix(2), id: \.self) { tag in
+                                Button(tag) { app.selectedTag = tag; app.filter = note.archived ? .archive : .recent }
+                                    .buttonStyle(.plain).font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                                    .lineLimit(1).padding(.vertical, 5).padding(.horizontal, 8)
+                                    .background(.quaternary.opacity(0.65), in: .capsule)
+                            }
+                        }
+                        SmallAction(title: "Edit tags", symbol: "tag") { app.sheet = .organize(note.id) }
+                    }.frame(maxWidth: 160, alignment: .trailing)
+                }
+            }
+            if !note.speakers.isEmpty {
+                ScrollView(.horizontal) {
+                    HStack(spacing: 7) {
+                        ForEach(note.speakers) { SpeakerButton(note: note, id: $0.id, app: app) }
+                        if note.speakers.contains(where: \.needsName) && live == nil && !busy {
+                            Text("Click a speaker to name them").font(.caption).foregroundStyle(.secondary).padding(.leading, 3)
+                        }
+                    }.padding(.vertical, 1)
+                }.scrollIndicators(.hidden)
+            }
+        }
+    }
+}
+
+struct JobStatus: View {
+    let app: Workspace
+    let id: UUID
+    let text: String
+    var body: some View {
+        HStack {
+            ProgressView().controlSize(.small)
+            Text(text).font(.callout).lineLimit(1).accessibilityAddTraits(.updatesFrequently)
+            Spacer()
+            Button("Cancel") { app.cancel(id) }.buttonStyle(.link)
+        }
+    }
+}
+
+private struct IssuesView: View {
+    let app: Workspace
+    let note: Meeting
+    @State private var expanded = false
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 7) {
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+            ScrollView {
+                Text(expanded ? note.warnings.joined(separator: "\n") : note.warnings.last ?? "")
+                    .font(.callout).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+            }.frame(maxHeight: expanded ? 104 : 35)
+            if note.warnings.count > 1 {
+                Button(expanded ? "Less" : "All (\(note.warnings.count))") { expanded.toggle() }.buttonStyle(.link)
+            }
+            SmallAction(title: "Dismiss warnings", symbol: "xmark") { app.change(note.id) { $0.warnings = [] } }
+        }.padding(9).background(.orange.opacity(0.09), in: .rect(cornerRadius: 10))
+    }
+}
+
+struct SummaryView: View {
+    let app: Workspace
+    let note: Meeting
+    private var editable: Bool { app.busy[note.id] == nil && note.state != .recording }
+
+    var body: some View {
+        if note.recap.isEmpty && note.bookmarks.isEmpty {
+            ContentUnavailableView {
+                Label(note.state == .recording ? "Recording in progress" : "No summary yet", systemImage: "text.alignleft")
+            } description: {
+                Text(emptyMessage).frame(maxWidth: 340)
+            } actions: {
+                if editable {
+                    HStack {
+                        if !note.tracks.isEmpty && note.utterances.isEmpty {
+                            Button("Transcribe…") { app.sheet = .transcribe(note.id) }.buttonStyle(.glassProminent)
+                        }
+                        Button("Write a summary") { app.sheet = .editRecap(note.id) }
+                        Button("Add a task") { app.sheet = .editItem(note.id, nil) }
+                    }
+                }
+            }
+        } else {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 19) {
+                    HStack {
+                        Heading(text: "Overview", icon: "text.alignleft", color: .blue)
+                        Spacer()
+                        if !note.recap.generatedBy.isEmpty {
+                            Text(note.recap.generatedBy).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                        SmallAction(title: "Edit overview", symbol: "pencil") { app.sheet = .editRecap(note.id) }.disabled(!editable)
+                        SmallAction(title: "Copy summary", symbol: "doc.on.doc") { app.copy(note.summaryText) }.disabled(note.recap.isEmpty)
+                    }
+                    if !note.recap.overview.isEmpty {
+                        MentionText(app: app, note: note, text: note.recap.overview)
+                            .font(.system(size: 15)).lineSpacing(5).padding(.top, -12)
+                    }
+                    ForEach(ItemKind.allCases) { kind in
+                        let group = note.recap.items.filter { $0.kind == kind }
+                        if !group.isEmpty {
+                            VStack(alignment: .leading, spacing: 10) {
+                                Heading(text: kind.title, icon: kind.icon, color: kind.tint)
+                                ForEach(group) { item in RecapRow(app: app, note: note, item: item) }
+                            }
+                        }
+                    }
+                    if !note.bookmarks.isEmpty { BookmarksView(app: app, note: note) }
+                    HStack {
+                        Button("Add an item", systemImage: "plus") { app.sheet = .editItem(note.id, nil) }.disabled(!editable)
+                        Spacer()
+                        Button("Copy follow-up", systemImage: "envelope") { app.copy(note.followUp) }.disabled(note.recap.isEmpty)
+                    }.buttonStyle(.glass)
+                }.padding(.vertical, 18).padding(.horizontal, 2).frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    }
+
+    private var emptyMessage: String {
+        if note.state == .recording { return "Check the live transcript or jot down your own notes while you listen." }
+        if !note.tracks.isEmpty && note.utterances.isEmpty { return "Your recording is saved. Transcribe it or use an audio model to write a summary." }
+        return "Add notes and click Summarize, or write your own overview and next steps."
+    }
+}
+
+extension ItemKind {
+    var icon: String {
+        switch self {
+        case .action: "checklist"
+        case .decision: "checkmark.seal"
+        case .question: "questionmark.bubble"
+        case .risk: "exclamationmark.triangle"
+        case .topic: "lightbulb"
+        }
+    }
+    var tint: Color {
+        switch self {
+        case .action: .blue
+        case .decision: .teal
+        case .question: .purple
+        case .risk: .orange
+        case .topic: .yellow
+        }
+    }
+}

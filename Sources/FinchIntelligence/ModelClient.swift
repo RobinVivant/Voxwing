@@ -1,0 +1,213 @@
+import Foundation
+import FoundationModels
+
+public enum ModelProvider: String, Codable, CaseIterable, Sendable {
+    case apple, ollama, localCompatible, codex, openAI, openRouter, compatible
+
+    /// Local server modes pin requests to loopback. The server itself must be trusted to run on-device.
+    public var isLocal: Bool { self == .apple || self == .ollama || self == .localCompatible }
+    public var hasSpeechAPI: Bool { [.openAI, .openRouter, .compatible, .localCompatible].contains(self) }
+}
+
+public enum ModelAPI: String, Codable, CaseIterable, Sendable {
+    case chatCompletions, responses
+}
+
+/// A transient request configuration. Persist the provider's key separately in Keychain.
+public struct ModelConfiguration: Sendable, CustomStringConvertible {
+    public static func validateEndpoint(_ address: String, local: Bool) throws {
+        _ = try HTTPProvider.endpoint(address, local: local)
+    }
+
+    public let provider: ModelProvider
+    public let model: String
+    public let api: ModelAPI
+    public let baseURL: String
+    public let codexPath: String
+    public let timeout: TimeInterval
+    public let speech: SpeechAPI?
+    let apiKey: String
+    public var hasKey: Bool { !apiKey.isEmpty }
+
+    public init(
+        provider: ModelProvider, model: String = "", api: ModelAPI = .chatCompletions,
+        baseURL: String = "", apiKey: String = "", codexPath: String = "", timeout: TimeInterval = 180,
+        speech: SpeechAPI? = nil
+    ) {
+        self.provider = provider
+        self.model = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.api = api
+        self.baseURL = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.apiKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.codexPath = codexPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.timeout = timeout
+        self.speech = speech
+    }
+
+    public var description: String { "ModelConfiguration(\(provider.rawValue))" }
+}
+
+public struct ModelDescriptor: Sendable, Identifiable, Hashable {
+    public let id: String
+    public let name: String
+    /// nil when a provider's catalog does not say which input modalities a model accepts.
+    public let supportsAudio: Bool?
+
+    public init(id: String, name: String, supportsAudio: Bool?) {
+        self.id = id
+        self.name = name
+        self.supportsAudio = supportsAudio
+    }
+}
+
+/// Safe to display. Never forward provider payloads, subprocess output, local paths or keys.
+public enum ModelError: Error, LocalizedError, Equatable {
+    case appleUnavailable, appleFailed, codexUnavailable, codexSignature, codexIsolation, codexLogin, codexFailed, codexModel
+    case missingModel, invalidKey, invalidEndpoint, audioUnsupported, invalidAudio, audioTooLarge
+    case invalidLocalEndpoint, localModelUnavailable, localServerUnavailable, ollamaAudio
+    case network, http(Int), timedOut, invalidResponse, incomplete, refused, noText, contextExceeded
+
+    public var errorDescription: String? {
+        switch self {
+        case .appleUnavailable: "Apple Intelligence is unavailable. Check its settings and model download."
+        case .appleFailed: "Apple Intelligence could not complete this request."
+        case .codexUnavailable: "Install the Codex CLI or choose its executable in Settings."
+        case .codexSignature: "Choose an official Codex executable signed by OpenAI."
+        case .codexIsolation: "Codex could not start an isolated session. Update the CLI or choose another provider."
+        case .codexLogin: "Sign in to the Codex CLI with ChatGPT, then try again."
+        case .codexModel: "The signed-in Codex CLI did not list this model. Refresh the model list and choose a model."
+        case .codexFailed: "Codex could not complete this request. Check the CLI version, model ID and usage limits."
+        case .missingModel: "Select a model or enter a model ID."
+        case .invalidKey: "Enter a valid API key for this provider."
+        case .invalidEndpoint: "Use an HTTPS API root without credentials, query or fragment. HTTP is allowed on loopback only."
+        case .invalidLocalEndpoint: "Use a local server URL with 127.0.0.1, [::1] or localhost and no credentials, query or fragment."
+        case .localModelUnavailable: "Choose an installed local chat model. Remote models cannot process local meetings."
+        case .localServerUnavailable: "Start the local model server and check its URL and port."
+        case .ollamaAudio: "Use a WAV clip for Ollama audio input."
+        case .audioUnsupported: "This model needs a text transcript. Choose an audio model to send a recording."
+        case .invalidAudio: "Use a readable WAV or MP3 clip."
+        case .audioTooLarge: "Use an audio clip of 20 MiB or less."
+        case .network: "Could not connect to the model provider. Check the endpoint and network connection."
+        case .http(300...399): "The endpoint redirected the request. Enter the final API root directly."
+        case .http(401), .http(403): "The provider denied access. Check your API key and model access."
+        case .http(404): "The provider could not find this endpoint or model. Check the API type and model ID."
+        case .http(413): "The provider rejected the request size. Try a shorter clip."
+        case .http(429): "The provider's rate or usage limit was reached. Try again later."
+        case .http(let code): "The provider rejected the request (HTTP \(code)). Check the model, API type and input format."
+        case .timedOut: "The model request timed out. Try again with a shorter input."
+        case .invalidResponse: "The model provider returned an invalid response."
+        case .incomplete: "The model stopped before completing the request."
+        case .refused: "The model declined this request."
+        case .noText: "The model returned no text."
+        case .contextExceeded: "The input exceeds the model's context window. Try a shorter selection."
+        }
+    }
+}
+
+public struct ModelClient: Sendable {
+    typealias SendRequest = @Sendable (URLRequest) async throws -> (Data, Int)
+
+    let configuration: ModelConfiguration
+    let sendRequest: SendRequest
+
+    public init(configuration: ModelConfiguration) {
+        self.init(configuration: configuration, sendRequest: HTTPProvider.send)
+    }
+
+    init(configuration: ModelConfiguration, sendRequest: @escaping SendRequest) {
+        self.configuration = configuration
+        self.sendRequest = sendRequest
+    }
+
+    public static var appleAvailable: Bool { SystemLanguageModel.default.isAvailable }
+    public static var codexPath: String? { CodexProvider.executablePath }
+
+    public func generate(instructions: String, input: String, audioURL: URL? = nil) async throws -> String {
+        try await requesting {
+            let result: String
+            switch configuration.provider {
+            case .apple:
+                guard audioURL == nil else { throw ModelError.audioUnsupported }
+                guard Self.appleAvailable else { throw ModelError.appleUnavailable }
+                let session = LanguageModelSession(model: SystemLanguageModel.default, instructions: instructions)
+                do {
+                    result = try await session.respond(to: input).content
+                } catch {
+                    try Task.checkCancellation()
+                    #if compiler(>=6.4)
+                    if #available(macOS 27, *), let failure = error as? LanguageModelError {
+                        switch failure {
+                        case .contextSizeExceeded: throw ModelError.contextExceeded
+                        case .refusal, .guardrailViolation: throw ModelError.refused
+                        default: break
+                        }
+                    }
+                    #endif
+                    if let failure = error as? LanguageModelSession.GenerationError {
+                        switch failure {
+                        case .exceededContextWindowSize: throw ModelError.contextExceeded
+                        case .refusal, .guardrailViolation: throw ModelError.refused
+                        default: break
+                        }
+                    }
+                    throw ModelError.appleFailed
+                }
+            case .codex:
+                result = try await CodexProvider(configuration: configuration).generate(
+                    instructions: instructions, input: input, audio: try AudioClip.load(audioURL)
+                )
+            case .openAI, .openRouter, .compatible, .ollama, .localCompatible:
+                result = try await HTTPProvider(configuration: configuration, sendRequest: sendRequest)
+                    .generate(instructions: instructions, input: input, audioURL: audioURL)
+            }
+            let text = result.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { throw ModelError.noText }
+            return text
+        }
+    }
+
+    public func models() async throws -> [ModelDescriptor] {
+        try await requesting {
+            switch configuration.provider {
+            case .apple:
+                guard Self.appleAvailable else { throw ModelError.appleUnavailable }
+                return [ModelDescriptor(id: "apple", name: "Apple Intelligence", supportsAudio: false)]
+            case .codex:
+                return try await CodexProvider(configuration: configuration).models()
+            case .openAI, .openRouter, .compatible, .ollama, .localCompatible:
+                return try await HTTPProvider(configuration: configuration, sendRequest: sendRequest).models()
+            }
+        }
+    }
+
+    func requesting<T: Sendable>(_ operation: @escaping @Sendable () async throws -> T) async throws -> T {
+        try Task.checkCancellation()
+        let timeout = configuration.timeout
+        guard timeout.isFinite, timeout > 0, timeout < Double(UInt64.max / 1_000_000_000) else {
+            throw ModelError.timedOut
+        }
+        do {
+            return try await withThrowingTaskGroup(of: T.self) { group in
+                defer { group.cancelAll() }
+                group.addTask(operation: operation)
+                group.addTask {
+                    try await Task.sleep(for: .seconds(timeout))
+                    throw ModelError.timedOut
+                }
+                guard let result = try await group.next() else { throw CancellationError() }
+                try Task.checkCancellation()
+                return result
+            }
+        } catch {
+            try Task.checkCancellation()
+            if let error = error as? ModelError { throw error }
+            if error is CancellationError { throw CancellationError() }
+            if let error = error as? URLError {
+                if error.code == .timedOut { throw ModelError.timedOut }
+                if error.code == .cancelled { throw CancellationError() }
+                if configuration.provider.isLocal { throw ModelError.localServerUnavailable }
+            }
+            throw ModelError.network
+        }
+    }
+}

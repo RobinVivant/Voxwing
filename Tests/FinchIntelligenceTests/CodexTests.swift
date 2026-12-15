@@ -1,0 +1,179 @@
+import Foundation
+import Testing
+@testable import FinchIntelligence
+
+struct CodexTests {
+    @Test func signedInCLIDoesNotRequestCredentialsOrUseAPIBilling() throws {
+        for mode in ["apikey", "chatgpt", "chatgptAuthTokens", "agentIdentity"] {
+            let rpc = ScriptedCodex([[:], ["authMethod": mode]])
+            if mode == "chatgpt" { try rpc.session.initialize() }
+            else { #expect(throws: ModelError.codexLogin) { try rpc.session.initialize() } }
+            #expect(rpc.methods == ["initialize", "initialized", "getAuthStatus"])
+            #expect(rpc.sent.last?["includeToken"] as? Bool == false)
+            #expect(rpc.sent.last?["refreshToken"] as? Bool == false)
+        }
+    }
+
+    @Test func repeatedModelCursorFailsInsteadOfLooping() throws {
+        let page: [String: Any] = ["data": [], "nextCursor": "again"]
+        let rpc = ScriptedCodex([page, page])
+        #expect(throws: ModelError.invalidResponse) { try rpc.session.models() }
+    }
+
+    @Test func aDifferentTurnCannotSupplyTheAnswer() throws {
+        let other: [String: Any] = [
+            "method": "turn/completed",
+            "params": ["threadId": "other", "turn": ["id": "T", "status": "completed"]] as [String: Any],
+        ]
+        let rpc = ScriptedCodex([privateThread, ["turn": ["id": "T"]]], events: [other])
+        #expect(throws: ModelError.codexFailed) {
+            try rpc.session.generate(model: "gpt-6.3-astra", instructions: "Transcribe", input: "One", audio: nil)
+        }
+    }
+
+    @Test func onlyKnownCodexErrorCodesReachTheUI() throws {
+        let cases: [(String, ModelError)] = [
+            ("unauthorized", .codexLogin), ("modelNotFound", .codexModel),
+            ("contextWindowExceeded", .contextExceeded), ("sandboxError", .codexIsolation),
+            ("arbitrary text", .codexFailed),
+        ]
+        for (code, expected) in cases {
+            let failure = ["codexErrorInfo": code, "message": "sensitive content"]
+            let event: [String: Any] = ["method": "error", "params": ["error": failure]]
+            let rpc = ScriptedCodex([privateThread, ["turn": ["id": "T"]]], events: [event])
+            #expect(throws: expected) {
+                try rpc.session.generate(model: "gpt-6.3-astra", instructions: "Transcribe", input: "One", audio: nil)
+            }
+        }
+    }
+
+    @Test func npmLauncherResolvesToNativeAppleSiliconBinary() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let launcher = root.appendingPathComponent("@openai/codex/bin/codex.js")
+        let executable = root.appendingPathComponent("@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex")
+        for url in [launcher, executable] {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data().write(to: url)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
+        }
+        let link = root.appendingPathComponent("codex")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: launcher)
+        #expect(CodexProvider.resolve(link.path) == executable.resolvingSymlinksInPath().path)
+        #expect(CodexProvider.resolve("codex") == nil)
+        #expect(CodexProvider.resolve(root.path) == nil)
+        #expect(!CodexProvider.isOfficialBinary(executable.path))
+        #expect(!CodexProvider.isOfficialBinary("/usr/bin/true"))
+    }
+
+    @Test func catalogCollectsAllPagesAndFlagsOnlyAdvertisedAudio() throws {
+        let rpc = ScriptedCodex([
+            ["data": [["model": "text", "displayName": "Text", "inputModalities": ["text"]]], "nextCursor": "cursor"],
+            ["data": [["model": "gpt-6.3-astra", "displayName": "Astra", "inputModalities": ["text", "audio"],
+                       "isDefault": true]]],
+        ])
+        let catalog = try rpc.session.models()
+        #expect(catalog.map(\.id) == ["gpt-6.3-astra", "text"])
+        #expect(catalog.map(\.supportsAudio) == [true, false])
+        #expect(rpc.sent.last?["cursor"] as? String == "cursor")
+    }
+
+    @Test func aTurnIsPrivateAndReturnsOnlyItsFinalMessage() throws {
+        let rpc = ScriptedCodex([privateThread, ["turn": ["id": "T"]]], events: [
+            completedTurn([
+                ["type": "reasoning", "text": "not for display"],
+                ["type": "agentMessage", "phase": "commentary", "text": "progress"],
+                ["type": "agentMessage", "phase": "final_answer", "text": "finished"],
+            ]),
+        ])
+        let text = try rpc.session.generate(
+            model: "gpt-6.3-astra", instructions: "Transcribe", input: "One",
+            audio: AudioClip(format: "wav", data: try #require(Data(base64Encoded: fixtureWAV)))
+        )
+        #expect(text == "finished")
+        #expect(rpc.sent.count == 2)
+        let start = try #require(rpc.sent.first)
+        #expect(start["ephemeral"] as? Bool == true)
+        #expect(start["modelProvider"] as? String == "openai")
+        #expect(start["approvalPolicy"] as? String == "never")
+        #expect(start["environments"] as? [String] == [])
+        #expect(start["sandbox"] as? String == "read-only")
+        let turn = try #require(rpc.sent.last)
+        #expect(turn["environments"] as? [String] == [])
+        let parts = try #require(turn["input"] as? [[String: Any]])
+        #expect(parts.first?["text"] as? String == "One")
+        #expect(parts.last?["type"] as? String == "audio")
+        #expect(parts.last?["url"] as? String == "data:audio/wav;base64," + fixtureWAV)
+    }
+
+    @Test func isolationMustBeConfirmedBeforeSendingContent() throws {
+        for field in ["thread", "modelProvider", "approvalPolicy", "sandbox", "instructionSources", "model"] {
+            var unsafe = privateThread
+            unsafe.removeValue(forKey: field)
+            let rpc = ScriptedCodex([unsafe])
+            #expect(throws: ModelError.codexIsolation) {
+                try rpc.session.generate(model: "gpt-6.3-astra", instructions: "Transcribe", input: "Sensitive", audio: nil)
+            }
+            #expect(rpc.sent.count == 1)
+            #expect(!String(describing: rpc.sent).contains("Sensitive"))
+        }
+    }
+
+    @Test func serverRequestsAndActionsFailClosed() throws {
+        for event: [String: Any] in [
+            ["id": 13, "method": "item/commandExecution/requestApproval", "params": [:]],
+            ["method": "item/started", "params": ["item": ["type": "mcpToolCall"]]],
+            completedTurn([["type": "commandExecution"]]),
+        ] {
+            let rpc = ScriptedCodex([privateThread, ["turn": ["id": "T"]]], events: [event])
+            #expect(throws: ModelError.codexIsolation) {
+                try rpc.session.generate(model: "gpt-6.3-astra", instructions: "Transcribe", input: "One", audio: nil)
+            }
+        }
+    }
+
+    private var privateThread: [String: Any] {
+        [
+            "thread": ["id": "A", "environments": [], "ephemeral": true] as [String: Any],
+            "instructionSources": [], "model": "gpt-6.3-astra", "modelProvider": "openai",
+            "approvalPolicy": "never", "approvalsReviewer": "user",
+            "sandbox": ["networkAccess": false, "type": "readOnly"] as [String: Any],
+        ]
+    }
+
+    private func completedTurn(_ items: [[String: Any]]) -> [String: Any] {
+        let turn: [String: Any] = ["id": "T", "status": "completed", "items": items]
+        return ["method": "turn/completed", "params": ["threadId": "A", "turn": turn] as [String: Any]]
+    }
+}
+
+private final class ScriptedCodex {
+    var sent: [[String: Any]] = []
+    var methods: [String] = []
+    private var results: [[String: Any]]
+    private var events: [[String: Any]]
+    private var pending: [String: Any]?
+
+    init(_ results: [[String: Any]], events: [[String: Any]] = []) {
+        self.results = results
+        self.events = events
+    }
+
+    var session: CodexSession {
+        CodexSession(write: { message in
+            self.methods.append(try #require(message["method"] as? String))
+            self.sent.append(try #require(message["params"] as? [String: Any]))
+            if message["id"] == nil { return }
+            let id = try #require(message["id"] as? Int)
+            guard !self.results.isEmpty else { throw ModelError.codexFailed }
+            self.pending = ["id": id, "result": self.results.removeFirst()]
+        }, read: {
+            if let pending = self.pending {
+                self.pending = nil
+                return pending
+            }
+            guard !self.events.isEmpty else { throw ModelError.codexFailed }
+            return self.events.removeFirst()
+        })
+    }
+}

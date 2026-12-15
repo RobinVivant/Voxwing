@@ -1,0 +1,18 @@
+name: Feature request
+description: Describe the meeting workflow you would like to improve.
+title: "[Feature] "
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: A fictional example is enough. Never share real meeting content.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: How would you like Voxwing to handle it?
+      description: Mention any important offline, accessibility or privacy needs.
+    validations:
+      required: true
