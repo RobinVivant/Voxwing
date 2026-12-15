@@ -1,0 +1,208 @@
+import Foundation
+
+struct HTTPProvider {
+    let configuration: ModelConfiguration
+    let sendRequest: ModelClient.SendRequest
+
+    func generate(instructions: String, input: String, audioURL: URL?) async throws -> String {
+        guard !configuration.model.isEmpty else { throw ModelError.missingModel }
+        if configuration.provider.isLocal, Self.isCloudAlias(configuration.model) { throw ModelError.localModelUnavailable }
+        if configuration.provider == .ollama {
+            return try await generateOllama(instructions: instructions, input: input, audioURL: audioURL)
+        }
+        let responses = configuration.api == .responses
+        var request = try request(path: responses ? "responses" : "chat/completions")
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let audio = try AudioClip.load(audioURL)
+        var body: [String: Any] = ["model": configuration.model]
+        if responses {
+            var parts = [["type": "input_text", "text": input]]
+            if let audio { parts.append(["type": "input_audio", "audio_url": audio.dataURL]) }
+            body["instructions"] = instructions
+            body["input"] = [["role": "user", "content": parts]] as [[String: Any]]
+            body["store"] = false
+        } else {
+            var content: Any = input
+            if let audio {
+                content = [
+                    ["type": "text", "text": input],
+                    ["type": "input_audio", "input_audio": ["format": audio.format, "data": audio.base64]],
+                ] as [[String: Any]]
+            }
+            body["messages"] = [
+                ["role": "system", "content": instructions],
+                ["role": "user", "content": content],
+            ] as [[String: Any]]
+            if configuration.provider == .openAI { body["store"] = false }
+        }
+        if configuration.provider == .openRouter { body["provider"] = ["data_collection": "deny"] }
+        request.httpBody = try JSONSerialization.data(withJSONObject: body, options: .withoutEscapingSlashes)
+        let response = try await perform(request)
+        return responses ? try responseText(response) : try chatText(response)
+    }
+
+    func models() async throws -> [ModelDescriptor] {
+        if configuration.provider == .ollama { return try await ollamaModels() }
+        let response = try await perform(request(path: "models"))
+        guard let entries = response["data"] as? [[String: Any]] else { throw ModelError.invalidResponse }
+        var seen = Set<String>()
+        return entries.compactMap { entry -> ModelDescriptor? in
+            guard let id = entry["id"] as? String, !id.isEmpty, seen.insert(id).inserted else { return nil }
+            if configuration.provider.isLocal, Self.isCloudAlias(id) || Self.isRemote(entry) { return nil }
+            let architecture = entry["architecture"] as? [String: Any]
+            let output = (architecture?["output_modalities"] ?? entry["output_modalities"]) as? [String]
+            if let output, !output.contains("text") { return nil }
+            let input = (architecture?["input_modalities"] ?? entry["input_modalities"]) as? [String]
+            let audio = input?.contains("audio") ?? knownAudioSupport(id)
+            return ModelDescriptor(id: id, name: entry["name"] as? String ?? id, supportsAudio: audio)
+        }.sorted { $0.id < $1.id }
+    }
+
+    // The OpenAI /models list traditionally omits modalities. Never infer a negative from a missing field.
+    private func knownAudioSupport(_ id: String) -> Bool? {
+        guard configuration.provider == .openAI else { return nil }
+        switch configuration.api {
+        case .chatCompletions where id.hasPrefix("gpt-audio") || id.hasPrefix("gpt-4o-audio-preview"):
+            return true
+        case .responses where id == "gpt-6.3-astra" || id.hasPrefix("gpt-6.3-astra-"):
+            return true
+        default:
+            return nil
+        }
+    }
+
+    func request(path: String) throws -> URLRequest {
+        let root: String
+        switch configuration.provider {
+        case .openAI: root = "https://api.openai.com/v1"
+        case .openRouter: root = "https://openrouter.ai/api/v1"
+        case .ollama: root = configuration.baseURL.isEmpty ? "http://127.0.0.1:11434" : configuration.baseURL
+        case .compatible, .localCompatible: root = configuration.baseURL
+        default: throw ModelError.invalidEndpoint
+        }
+        let url = try Self.endpoint(root, local: configuration.provider.isLocal)
+        var request = URLRequest(url: url.appendingPathComponent(path), timeoutInterval: configuration.timeout)
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        if configuration.provider == .ollama || (configuration.provider == .openRouter && path == "models") {
+            return request
+        }
+        let key = configuration.apiKey
+        if !key.isEmpty {
+            guard key.utf8.allSatisfy({ (33...126).contains($0) }) else { throw ModelError.invalidKey }
+            request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        } else if configuration.provider != .compatible && configuration.provider != .localCompatible {
+            throw ModelError.invalidKey
+        }
+        return request
+    }
+
+    private static let loopback = ["127.0.0.1", "localhost", "::1", "[::1]"]
+
+    static func endpoint(_ root: String, local: Bool) throws -> URL {
+        let error = local ? ModelError.invalidLocalEndpoint : ModelError.invalidEndpoint
+        guard var parts = URLComponents(string: root, encodingInvalidCharacters: false),
+              let host = parts.percentEncodedHost?.lowercased(), !host.isEmpty,
+              parts.scheme?.lowercased() == "https" || (parts.scheme?.lowercased() == "http" && loopback.contains(host)),
+              parts.rangeOfPort == nil || parts.port != nil,
+              (1...65535).contains(parts.port ?? 443),
+              parts.user == nil, parts.password == nil, parts.query == nil, parts.fragment == nil else {
+            throw error
+        }
+        if local, !loopback.contains(host) { throw error }
+        if local || parts.scheme?.lowercased() == "http" {
+            // Avoid name resolution, including a nonstandard hosts-file mapping of localhost.
+            parts.host = host.contains(":") ? "[::1]" : "127.0.0.1"
+        }
+        guard let url = parts.url else { throw error }
+        return url
+    }
+
+    func perform(_ request: URLRequest) async throws -> [String: Any] {
+        try Task.checkCancellation()
+        let (data, status) = try await sendRequest(request)
+        guard (200...299).contains(status) else {
+            if status == 400, let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let error = body["error"] as? [String: Any], error["code"] as? String == "context_length_exceeded" {
+                throw ModelError.contextExceeded
+            }
+            throw ModelError.http(status)
+        }
+        guard let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              body["error"] == nil || body["error"] is NSNull else {
+            throw ModelError.invalidResponse
+        }
+        return body
+    }
+
+    private func chatText(_ body: [String: Any]) throws -> String {
+        guard let choices = body["choices"] as? [[String: Any]], let choice = choices.first,
+              let message = choice["message"] as? [String: Any] else { throw ModelError.invalidResponse }
+        if message["refusal"] is String || choice["finish_reason"] as? String == "content_filter" {
+            throw ModelError.refused
+        }
+        if let reason = choice["finish_reason"] as? String, reason != "stop" { throw ModelError.incomplete }
+        if let text = message["content"] as? String { return text }
+        let parts = message["content"] as? [[String: Any]] ?? []
+        return parts.filter { $0["type"] as? String == "text" }
+            .compactMap { $0["text"] as? String }.joined(separator: "\n")
+    }
+
+    private func responseText(_ body: [String: Any]) throws -> String {
+        if let status = body["status"] as? String, status != "completed" { throw ModelError.incomplete }
+        guard let output = body["output"] as? [[String: Any]] else {
+            guard let text = body["output_text"] as? String else { throw ModelError.invalidResponse }
+            return text
+        }
+        var text: [String] = []
+        for item in output where item["type"] as? String == "message" {
+            if let role = item["role"] as? String, role != "assistant" { continue }
+            if let phase = item["phase"] as? String, phase != "final_answer" { continue }
+            if let status = item["status"] as? String, status != "completed" { throw ModelError.incomplete }
+            for part in item["content"] as? [[String: Any]] ?? [] {
+                if part["type"] as? String == "refusal" { throw ModelError.refused }
+                if part["type"] as? String == "output_text", let content = part["text"] as? String {
+                    text.append(content)
+                }
+            }
+        }
+        return text.joined(separator: "\n")
+    }
+
+    static func send(_ request: URLRequest) async throws -> (Data, Int) {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForResource = request.timeoutInterval
+        configuration.httpShouldSetCookies = false
+        if let host = request.url?.host?.lowercased(), loopback.contains(host) {
+            // A non-nil empty dictionary disables system proxies for local connections.
+            configuration.connectionProxyDictionary = [:]
+        }
+        configuration.httpCookieStorage = nil
+        configuration.urlCredentialStorage = nil
+        configuration.urlCache = nil
+        let session = URLSession(configuration: configuration, delegate: NoRedirect(), delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
+        let (bytes, response) = try await session.bytes(for: request)
+        guard let response = response as? HTTPURLResponse else { throw ModelError.invalidResponse }
+        guard (200...299).contains(response.statusCode) || response.statusCode == 400 else {
+            return (Data(), response.statusCode)
+        }
+        let limit = response.statusCode == 400 ? 65_536 : 8 * 1_024 * 1_024
+        guard response.expectedContentLength <= limit else { throw ModelError.invalidResponse }
+        var data = Data()
+        for try await byte in bytes {
+            guard data.count < limit else { throw ModelError.invalidResponse }
+            data.append(byte)
+        }
+        return (data, response.statusCode)
+    }
+}
+
+private final class NoRedirect: NSObject, URLSessionTaskDelegate {
+    func urlSession(
+        _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest
+    ) async -> URLRequest? {
+        nil
+    }
+}
