@@ -3,6 +3,16 @@ import Foundation
 import Testing
 @testable import VoxwingKit
 
+// Clients are separate processes in production. In these tests the server needs
+// Swift's cooperative pool to answer them, so blocking reads must run elsewhere.
+private func runBlockingClient<T: Sendable>(_ operation: @escaping @Sendable () throws -> T) async throws -> T {
+    try await withCheckedThrowingContinuation { continuation in
+        DispatchQueue.global(qos: .utility).async {
+            continuation.resume(with: Result(catching: operation))
+        }
+    }
+}
+
 struct AgentBridgeTests {
     @MainActor private final class Library {
         var meetings: [Meeting] = []
@@ -116,11 +126,11 @@ struct AgentBridgeTests {
         #expect(directoryMode?.intValue == 0o700)
         #expect(socketMode?.intValue == 0o600)
         let request = AgentQuery(.get, id: meeting.id)
-        let result = try await Task.detached { try client.call(request) }.value
+        let result = try await runBlockingClient { try client.call(request) }
         #expect(String(decoding: result, as: UTF8.self).contains("Published"))
         library.meetings = []
         await #expect(throws: AgentFailure.notFound) {
-            try await Task.detached { try client.call(request) }.value
+            try await runBlockingClient { try client.call(request) }
         }
         server.stop()
         #expect(!server.isRunning)
@@ -141,7 +151,7 @@ struct AgentBridgeTests {
             return calls == 1 ? [meeting] : []
         }
         await #expect(throws: AgentFailure.changed) {
-            try await Task.detached { try client.call(AgentQuery(.list)) }.value
+            try await runBlockingClient { try client.call(AgentQuery(.list)) }
         }
     }
 
@@ -217,13 +227,13 @@ struct AgentBridgeTests {
             Issue.record("Oversized request reached the provider")
             return []
         }
-        let reply = try await Task.detached {
+        let reply = try await runBlockingClient {
             let client = try AgentSocket.make()
             defer { close(client) }
             try AgentSocket.connect(client, directory: root)
             try AgentSocket.write(client, Data(repeating: 32, count: AgentSocket.requestLimit + 1))
             return try AgentSocket.read(client, limit: 1024, seconds: 3)
-        }.value
+        }
         #expect(String(decoding: reply, as: UTF8.self).contains("tooLarge"))
     }
 
@@ -234,10 +244,12 @@ struct AgentBridgeTests {
         defer { server.stop(); try? FileManager.default.removeItem(at: root) }
         let client = AgentClient(directory: root)
         try server.start { [] }
-        try await Task.detached {
+        try await runBlockingClient {
             for _ in 0..<40 { _ = try client.call(AgentQuery(.list)) }
-            #expect(throws: AgentFailure.busy) { try client.call(AgentQuery(.list)) }
-        }.value
+        }
+        await #expect(throws: AgentFailure.busy) {
+            try await runBlockingClient { try client.call(AgentQuery(.list)) }
+        }
     }
 
     @MainActor
@@ -274,7 +286,7 @@ struct AgentBridgeTests {
             .deletingLastPathComponent().deletingLastPathComponent().appending(path: ".build/debug/voxwing-mcp")
         try #require(FileManager.default.isExecutableFile(atPath: executable.path))
         let invoke: @Sendable ([String], String) async throws -> String = { args, input in
-            try await Task.detached {
+            let (status, errors, data) = try await runBlockingClient {
                 let process = Process()
                 process.executableURL = executable
                 process.arguments = args
@@ -291,10 +303,11 @@ struct AgentBridgeTests {
                 let data = try stdout.fileHandleForReading.readToEnd() ?? Data()
                 process.waitUntilExit()
                 let errors = try stderr.fileHandleForReading.readToEnd() ?? Data()
-                #expect(process.terminationStatus == 0)
-                #expect(errors.isEmpty)
-                return String(decoding: data, as: UTF8.self)
-            }.value
+                return (process.terminationStatus, errors, data)
+            }
+            #expect(status == 0)
+            #expect(errors.isEmpty)
+            return String(decoding: data, as: UTF8.self)
         }
 
         let list = try await invoke(["list"], "")
@@ -337,14 +350,14 @@ struct AgentBridgeTests {
         try AgentSocket.connect(stalled, directory: root)
         let sent = "{".withCString { Darwin.send(stalled, $0, 1, 0) }
         try #require(sent == 1)
-        let original = try await Task.detached { try client.call(AgentQuery(.list)) }.value
+        let original = try await runBlockingClient { try client.call(AgentQuery(.list)) }
         #expect(String(decoding: original, as: UTF8.self).contains("First generation"))
         server.stop()
         try server.start { [second] }
-        let replacement = try await Task.detached { try client.call(AgentQuery(.list)) }.value
+        let replacement = try await runBlockingClient { try client.call(AgentQuery(.list)) }
         #expect(String(decoding: replacement, as: UTF8.self).contains("Second generation"))
-        #expect(throws: AgentFailure.unavailable) {
-            try AgentSocket.read(stalled, limit: 8192, seconds: 1)
+        await #expect(throws: AgentFailure.unavailable) {
+            try await runBlockingClient { try AgentSocket.read(stalled, limit: 8192, seconds: 1) }
         }
     }
 
@@ -363,7 +376,7 @@ struct AgentBridgeTests {
         try #require(chmod(path, 0o600) == 0)
         let meeting = fixture()
         try server.start { [meeting] }
-        let data = try await Task.detached { try AgentClient(directory: root).call(AgentQuery(.list)) }.value
+        let data = try await runBlockingClient { try AgentClient(directory: root).call(AgentQuery(.list)) }
         #expect(String(decoding: data, as: UTF8.self).contains("Published"))
     }
 }

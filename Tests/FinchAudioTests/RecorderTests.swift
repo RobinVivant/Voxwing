@@ -206,6 +206,9 @@ struct RecorderTests {
             await recorder.setMicrophoneMuted(second % 5 == 3)
             for _ in 0..<10 { fixture.send(mic: 0.3, system: 0.5) }
             await recorder.tick()
+            // The simulation skips a second of real device wait on every tick.
+            // Give concurrent socket and cancellation tests a turn on small runners.
+            await Task.yield()
         }
         let result = await recorder.stop()
         #expect(result.warnings.isEmpty)
