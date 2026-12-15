@@ -159,6 +159,14 @@ final class Workspace {
     }
     var selected: Meeting? { selectedID.flatMap(meeting) }
     var tags: [String] { Set(meetings.flatMap(\.tags)).sorted() }
+    var openActionCount: Int {
+        meetings.reduce(into: 0) { count, note in
+            if !note.archived {
+                count += note.recap.items.count { $0.kind == .action && !$0.done }
+            }
+        }
+    }
+
     var visible: [Meeting] {
         let eligible = meetings.filter { note in
             if let selectedTag, !note.tags.contains(selectedTag) { return false }

@@ -59,6 +59,7 @@ struct RecapRow: View {
     @State private var hovered = false
 
     var body: some View {
+        let citation = note.citation(item)
         HStack(alignment: .firstTextBaseline, spacing: 9) {
             if item.kind == .action {
                 Button(item.done ? "Reopen task" : "Complete task",
@@ -84,7 +85,7 @@ struct RecapRow: View {
                     .background(.quaternary.opacity(0.6), in: .capsule)
                     .help(due)
             }
-            if let citation = note.citation(item) {
+            if let citation {
                 Button(ClockText.time(citation.start)) { app.goToLine(citation, in: note) }
                     .buttonStyle(.plain).font(.system(.caption, design: .monospaced))
                     .foregroundStyle(.secondary).fixedSize()
@@ -99,8 +100,8 @@ struct RecapRow: View {
         .contextMenu {
             Button("Edit…") { app.sheet = .editItem(note.id, item.id) }
             Button("Copy") { app.copy(note.render(item.body)) }
-            if let source = note.citation(item) {
-                Button("Show in transcript") { app.goToLine(source, in: note) }
+            if let citation {
+                Button("Show in transcript") { app.goToLine(citation, in: note) }
             }
         }
     }

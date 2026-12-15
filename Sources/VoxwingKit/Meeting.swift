@@ -171,7 +171,10 @@ public struct Meeting: Identifiable, Codable, Equatable, Sendable {
 
     public func speaker(_ id: String) -> Speaker? { speakers.first { $0.id == id } }
     public func label(_ id: String) -> String { speaker(id)?.label ?? "Unknown" }
-    public func citation(_ item: RecapItem) -> Utterance? { utterances.first { $0.id == item.citation } }
+    public func citation(_ item: RecapItem) -> Utterance? {
+        guard let id = item.citation else { return nil }
+        return utterances.first { $0.id == id }
+    }
 
     /// Keep a stable token per voice so corrections never rewrite unrelated text.
     @discardableResult
@@ -223,7 +226,8 @@ public struct Meeting: Identifiable, Codable, Equatable, Sendable {
     }
 
     public func render(_ text: String) -> String {
-        text.replacing(/\[\[(p[0-9]+)\]\]/) { label(String($0.output.1)) }
+        guard text.contains("[[") else { return text }
+        return text.replacing(/\[\[(p[0-9]+)\]\]/) { label(String($0.output.1)) }
     }
 
     public mutating func replaceRecap(_ newValue: Recap) {

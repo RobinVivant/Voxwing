@@ -151,8 +151,9 @@ struct SummaryView: View {
                 }
             }
         } else {
+            let groups = Dictionary(grouping: note.recap.items, by: \.kind)
             ScrollView {
-                VStack(alignment: .leading, spacing: 19) {
+                LazyVStack(alignment: .leading, spacing: 10) {
                     HStack {
                         Heading(text: "Overview", icon: "text.alignleft", color: .blue)
                         Spacer()
@@ -164,23 +165,23 @@ struct SummaryView: View {
                     }
                     if !note.recap.overview.isEmpty {
                         MentionText(app: app, note: note, text: note.recap.overview)
-                            .font(.system(size: 15)).lineSpacing(5).padding(.top, -12)
+                            .font(.system(size: 15)).lineSpacing(5).padding(.top, -3)
                     }
                     ForEach(ItemKind.allCases) { kind in
-                        let group = note.recap.items.filter { $0.kind == kind }
-                        if !group.isEmpty {
-                            VStack(alignment: .leading, spacing: 10) {
-                                Heading(text: kind.title, icon: kind.icon, color: kind.tint)
+                        if let group = groups[kind] {
+                            Section {
                                 ForEach(group) { item in RecapRow(app: app, note: note, item: item) }
+                            } header: {
+                                Heading(text: kind.title, icon: kind.icon, color: kind.tint).padding(.top, 9)
                             }
                         }
                     }
-                    if !note.bookmarks.isEmpty { BookmarksView(app: app, note: note) }
+                    if !note.bookmarks.isEmpty { BookmarksView(app: app, note: note).padding(.top, 9) }
                     HStack {
                         Button("Add an item", systemImage: "plus") { app.sheet = .editItem(note.id, nil) }.disabled(!editable)
                         Spacer()
                         Button("Copy follow-up", systemImage: "envelope") { app.copy(note.followUp) }.disabled(note.recap.isEmpty)
-                    }.buttonStyle(.glass)
+                    }.buttonStyle(.glass).padding(.top, 9)
                 }.padding(.vertical, 18).padding(.horizontal, 2).frame(maxWidth: .infinity, alignment: .leading)
             }
         }

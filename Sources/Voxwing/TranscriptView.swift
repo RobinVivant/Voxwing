@@ -1,6 +1,22 @@
 import FinchEngine
 import SwiftUI
 
+extension Meeting {
+    func transcriptLines(matching query: String, speaker: String?) -> [Utterance] {
+        let term = query.trimmed
+        if term.isEmpty && speaker == nil { return utterances }
+        var matchesName: [String: Bool] = [:]
+        return utterances.filter { line in
+            if let speaker, speaker != line.speaker { return false }
+            if term.isEmpty { return true }
+            if matchesName[line.speaker] == nil {
+                matchesName[line.speaker] = label(line.speaker).localizedStandardContains(term)
+            }
+            return matchesName[line.speaker] == true || line.text.localizedStandardContains(term)
+        }
+    }
+}
+
 struct TranscriptView: View {
     @Bindable var app: Workspace
     let note: Meeting
@@ -9,16 +25,9 @@ struct TranscriptView: View {
     @State private var follow = true
     @State private var pointed: UUID?
 
-    private var lines: [Utterance] {
-        let term = app.findText.trimmed
-        if term.isEmpty && speaker == nil { return note.utterances }
-        return note.utterances.filter {
-            (speaker == nil || speaker == $0.speaker) && (term.isEmpty || $0.text.localizedStandardContains(term)
-                || note.label($0.speaker).localizedStandardContains(term))
-        }
-    }
-
     var body: some View {
+        // Keep filtering outside the scroll reader, which observes playback and live captions.
+        let lines = note.transcriptLines(matching: app.findText, speaker: speaker)
         VStack(spacing: 0) {
             HStack(spacing: 9) {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
