@@ -75,4 +75,16 @@ For native screenshots, install ImageMagick and run `scripts/screenshots.sh` on 
 
 An ad-hoc build is for local use. A maintainer with an Apple Developer ID can set `DEVELOPMENT_TEAM` in their own shell and run `VOXWING_EXPORT_DEVELOPER_ID=1 scripts/build.sh`. This uses automatic signing and permits Xcode to update signing assets. Keep team IDs and credentials outside the repository.
 
-Before distributing a binary, verify the signatures, notarize it with Apple, staple and validate the ticket, recreate the ZIP with the stapled app, and generate a fresh checksum. Check a fresh installation and an upgrade. The regular CI job neither notarizes nor publishes binaries.
+For public distribution, run the checks first, sign in to Xcode with a team authorized for Developer ID distribution, set `DEVELOPMENT_TEAM` and keep the login Keychain unlocked. These steps use Xcode's automatic signing and send the archive to the Apple notary service. The ordinary build and CI do not submit anything.
+
+```bash
+mkdir -p .build
+python3 -m venv .build/packaging
+source .build/packaging/bin/activate
+python3 -m pip install dmgbuild==2.0.0
+VOXWING_NOTARIZE=1 scripts/build.sh
+```
+
+Keep the archive and run the printed `scripts/package-release.sh` command after Apple accepts the submission. If processing is pending, retry that same command. Xcode exports the app with its ticket attached. You can also give the script a trusted, already notarized `Voxwing.app` exported from Xcode.
+
+The script checks the Developer ID signatures, ticket and Gatekeeper assessment. It then builds the ZIP and DMG, verifies the app inside each one, and writes both downloads and `SHA256SUMS.txt` under `dist/release-<version>/`. Existing release directories are never overwritten. Check a fresh install and an upgrade, then publish only those three files against the matching source tag. Keep the archive and signing logs private.

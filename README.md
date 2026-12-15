@@ -4,6 +4,8 @@
 
 Voxwing is an open-source meeting assistant for **Apple silicon Macs running macOS 26 or later**. It notices when a call starts, offers to record it, and puts a live transcript, decisions and follow-ups in one searchable notebook. It runs in the menu bar and never joins a meeting as a bot.
 
+[**Download Voxwing for Mac**](https://github.com/RobinVivant/Voxwing/releases/latest) · [Quickstart](#quickstart) · [Build from source](#build-from-source) · [Privacy](#privacy)
+
 ## Who agreed to do what?
 
 1. Start a call in a browser or meeting app. Check the source in Voxwing, get everyone's permission and choose how to process this recording.
@@ -14,6 +16,14 @@ Voxwing is an open-source meeting assistant for **Apple silicon Macs running mac
 ![Naming Speaker 1 as Maya Chen in the speaker editor updates the task owner and a second mention in the recap](assets/speaker-banner.png)
 
 ## Quickstart
+
+1. Download the **DMG** from [GitHub Releases](https://github.com/RobinVivant/Voxwing/releases/latest). Open it and drag Voxwing to **Applications**. If you prefer the ZIP, extract it and move the app to the same folder.
+2. Launch Voxwing from Applications. Choose **Get started** to enable your settings or **Open example** to explore the app. No account or model download is required.
+3. In the example meeting, click **Speaker 1**, choose **Use name** and save. Look for Maya Chen in **Next steps**, then click **18:12** to jump to the line that assigned the work. You can reopen the example from **Help → Show Example Meeting**.
+
+Both downloads contain the same Developer ID–signed, Apple-notarized app. To check a download, compare its `shasum -a 256` output with the matching line in `SHA256SUMS.txt` on the release.
+
+## Build from source
 
 Build from source with the full Xcode installation, Swift 6.2 or newer and [XcodeGen](https://github.com/yonaskolb/XcodeGen). Use an Apple silicon terminal and select Xcode in **Settings → Locations → Command Line Tools**. The build downloads Swift dependencies. Voxwing ships without model weights.
 
@@ -26,8 +36,6 @@ scripts/install.sh
 ```
 
 The local build is ad-hoc signed. The installer verifies the app and its helper, copies the app to `/Applications/Voxwing.app` and opens it. If you prefer a personal Applications folder, see the [build guide](CONTRIBUTING.md).
-
-**Try it without recording or setting up a model.** Choose **Help → Show Example Meeting**, open **Speaker 1**, choose **Use name** and save. Look for Maya Chen in **Next steps**, then click **18:12** to jump to the line that assigned the work.
 
 To explore a temporary library without touching your notebook, run `open -n dist/Voxwing.app --args --demo`. Demo mode disables recording, model installation and access to saved credentials.
 

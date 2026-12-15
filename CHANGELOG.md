@@ -1,6 +1,8 @@
 # Changelog
 
-## 1.0.0 — initial source release
+## 1.0.0 — initial release
+
+[Download for Apple silicon](https://github.com/RobinVivant/Voxwing/releases/tag/v1.0.0). The DMG and ZIP include the same signed and notarized app for macOS 26 or later. SHA-256 checksums accompany both downloads.
 
 ### Meetings
 

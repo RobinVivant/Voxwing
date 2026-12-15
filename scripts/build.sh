@@ -19,9 +19,13 @@ pin="$(plutil -extract pins.0.state.revision raw Package.resolved)"
 resolved="$(git -C "$derived/SourcePackages/checkouts/FluidAudio" rev-parse HEAD)"
 [[ "$resolved" == "$pin" ]] || { echo "FluidAudio does not match Package.resolved." >&2; exit 1; }
 common+=(-skipPackageUpdates)
-if [[ "${VOXWING_EXPORT_DEVELOPER_ID:-0}" == 1 ]]; then
+if [[ "${VOXWING_EXPORT_DEVELOPER_ID:-0}" == 1 || "${VOXWING_NOTARIZE:-0}" == 1 ]]; then
     [[ "${DEVELOPMENT_TEAM:-}" =~ ^[A-Z0-9]{10}$ ]] || { echo "Set DEVELOPMENT_TEAM for Developer ID export." >&2; exit 1; }
     archive="$stage/Voxwing.xcarchive"
+    if [[ "${VOXWING_NOTARIZE:-0}" == 1 ]]; then
+        # Xcode saves the notary submission receipt inside the archive.
+        archive="$(mktemp -d "$root/.build/notarize.XXXXXXXX")/Voxwing.xcarchive"
+    fi
     xcodebuild "${common[@]}" -archivePath "$archive" DEVELOPMENT_TEAM="$DEVELOPMENT_TEAM" \
         -allowProvisioningUpdates archive
     options="$stage/ExportOptions.plist"
@@ -29,6 +33,13 @@ if [[ "${VOXWING_EXPORT_DEVELOPER_ID:-0}" == 1 ]]; then
     plutil -insert method -string developer-id "$options"
     plutil -insert signingStyle -string automatic "$options"
     plutil -insert teamID -string "$DEVELOPMENT_TEAM" "$options"
+    if [[ "${VOXWING_NOTARIZE:-0}" == 1 ]]; then
+        plutil -insert destination -string upload "$options"
+        xcodebuild -exportArchive -archivePath "$archive" -exportOptionsPlist "$options" -allowProvisioningUpdates
+        echo "Submitted to Apple. When accepted, run:"
+        printf 'scripts/package-release.sh %q\n' "$archive"
+        exit 0
+    fi
     xcodebuild -exportArchive -archivePath "$archive" -exportPath "$stage/export" \
         -exportOptionsPlist "$options" -allowProvisioningUpdates
     product="$stage/export/Voxwing.app"
