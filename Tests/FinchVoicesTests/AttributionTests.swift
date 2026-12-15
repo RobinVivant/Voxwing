@@ -3,6 +3,24 @@ import Testing
 @testable import FinchVoices
 
 struct AttributionTests {
+    @Test func aReopenedMeetingRequiresEnoughDistinctSoloAudioFromOneVoice() {
+        let analysis = VoiceAnalysis(
+            speakers: [VoiceSpeaker(id: 1, embedding: [1]), VoiceSpeaker(id: 2, embedding: [2])],
+            turns: [VoiceTurn(start: 0, end: 5, speakerID: 1),
+                    VoiceTurn(start: 4, end: 9, speakerID: 2),
+                    VoiceTurn(start: 7, end: 9, speakerID: 2)])
+        func line(_ start: Double, _ end: Double) -> VoiceText {
+            VoiceText(start: start, end: end, text: "")
+        }
+        #expect(analysis.enrollmentVector(for: [line(0, 2), line(1.5, 3.5)]) == [1])
+        #expect(analysis.enrollmentVector(for: [line(5, 9)]) == [2])
+        #expect(analysis.enrollmentVector(for: [line(0, 2), line(0, 2)]) == nil)
+        #expect(analysis.enrollmentVector(for: [line(0, 4), line(6, 8)]) == nil)
+        #expect(analysis.enrollmentVector(for: [line(4, 7)]) == nil)
+        #expect(analysis.enrollmentVector(for: [line(7, 9)]) == nil)
+        #expect(analysis.enrollmentVector(for: []) == nil)
+    }
+
     private let overlap = VoiceAnalysis(
         speakers: [],
         turns: [

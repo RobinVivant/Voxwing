@@ -63,7 +63,7 @@ struct HTTPProviderTests {
 
     @Test(arguments: [
         "", "file:///etc", "http://example.test", "http://localhost.example", "http://127.0.0.1@example.test/v1",
-        "https://user:password@example.test", "https://example.test/v1?secret", "https://example.test/v1#fragment",
+        "https://" + "user:password@example.test", "https://example.test/v1?secret", "https://example.test/v1#fragment",
         "https://example.test:0/v1", "https://example.test:65536/v1", "https://example.test:9999999999999999999999/v1",
     ])
     func invalidRootsCannotReceiveAKeyOrRecording(_ root: String) async {

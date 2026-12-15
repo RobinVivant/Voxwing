@@ -6,6 +6,22 @@ struct CaptureControls: View {
     let live: LiveSession
 
     var body: some View {
+        VStack(spacing: 8) {
+            controls
+            if let plan = live.plan, live.delivering {
+                HStack {
+                    let writer = plan.options.writer
+                    let status = plan.mode == .live ? "Live captions" : plan.mode == .after ? "Audio after recording" : "Transcript after recording"
+                    Label(status + " · " + writer.title, systemImage: writer.isLocal ? "desktopcomputer" : "cloud.fill")
+                    Spacer()
+                    Button("Stop provider requests") { app.stopDelivery(live) }
+                        .buttonStyle(.link).help("Keep recording locally. Anything already sent can’t be recalled.")
+                }.font(.callout)
+            }
+        }.padding(12).background(.red.opacity(0.055), in: .rect(cornerRadius: 15))
+    }
+
+    private var controls: some View {
         HStack(spacing: 12) {
             Circle().fill(live.phase == .paused ? .orange : .red).frame(width: 8, height: 8)
             VStack(alignment: .leading, spacing: 2) {
@@ -29,7 +45,7 @@ struct CaptureControls: View {
             }.disabled(!live.canControl)
             Button("Stop", systemImage: "stop.fill") { app.stopRecording() }
                 .buttonStyle(.glassProminent).tint(.red).disabled(live.phase == .stopping)
-        }.padding(12).background(.red.opacity(0.055), in: .rect(cornerRadius: 15))
+        }
     }
 
     private func meter(_ name: String, level: Float, color: Color) -> some View {

@@ -27,6 +27,7 @@ struct AnalysisSheet: View {
 
     private var provider: Writer { choice.writer }
     private var endpoint: Endpoint { app.preferences.endpoints[provider.rawValue] ?? provider.defaultSettings }
+    private var selectedModel: String { transcribe ? endpoint.transcriptionModel : endpoint.model }
     private var cloud: Bool { !speech && !provider.isLocal }
     private var needsReplacement: Bool { transcribe && (!note.utterances.isEmpty || !note.recap.isEmpty) }
     private var speechReady: Bool { app.preferences.parakeet ? app.installed.contains(.parakeet) : app.speechStatus == .installed }
@@ -36,7 +37,7 @@ struct AnalysisSheet: View {
         guard !cloud || confirmed, !needsReplacement || replace, !note.localOnly || !cloud else { return false }
         if speech { return speechReady }
         if provider == .apple && !ModelClient.appleAvailable { return false }
-        if provider.supportsAudio && endpoint.model.trimmed.isEmpty { return false }
+        if provider.supportsAudio && selectedModel.trimmed.isEmpty { return false }
         if provider.editableEndpoint && endpoint.baseURL.trimmed.isEmpty { return false }
         if transcribe || choice.mode == .audio { return !note.tracks.isEmpty }
         return !note.utterances.isEmpty || !note.notes.trimmed.isEmpty && (choice.includeNotes || provider == .extracts)
@@ -75,7 +76,7 @@ struct AnalysisSheet: View {
                 ProviderPicker(writer: $choice.writer, localOnly: note.localOnly, audio: transcribe)
                 HStack {
                     if provider.supportsAudio {
-                        Text(endpoint.model.nonEmpty ?? "Choose a model in Settings").lineLimit(1)
+                        Text(selectedModel.nonEmpty ?? "Choose a model in Settings").lineLimit(1)
                             .font(.system(.callout, design: .monospaced))
                     } else if provider == .apple && !ModelClient.appleAvailable {
                         Text("Apple Intelligence is unavailable.").foregroundStyle(.orange)
@@ -91,6 +92,9 @@ struct AnalysisSheet: View {
                     }
                     if provider.supportsAudio && !note.tracks.isEmpty {
                         Toggle("Include audio with the transcript", isOn: $choice.attachAudio)
+                        if choice.attachAudio && endpoint.speech != nil {
+                            Hint("Audio summaries go to the recap model. Use Transcribe to send audio to the separate speech model.")
+                        }
                     }
                     if !note.notes.trimmed.isEmpty { Toggle("Include my notes", isOn: $choice.includeNotes) }
                 }

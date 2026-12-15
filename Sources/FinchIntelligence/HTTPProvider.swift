@@ -10,7 +10,7 @@ struct HTTPProvider {
         if configuration.provider == .ollama {
             return try await generateOllama(instructions: instructions, input: input, audioURL: audioURL)
         }
-        if configuration.provider == .localCompatible { try await rejectAdvertisedRemoteModel() }
+        if configuration.provider == .localCompatible { try await rejectAdvertisedRemoteModel(configuration.model) }
         let responses = configuration.api == .responses
         var request = try request(path: responses ? "responses" : "chat/completions")
         request.httpMethod = "POST"
@@ -45,11 +45,11 @@ struct HTTPProvider {
 
     /// The catalog can change between discovery and a manual or automatic request.
     /// A loopback service without a catalog is still an explicit trust decision.
-    private func rejectAdvertisedRemoteModel() async throws {
+    func rejectAdvertisedRemoteModel(_ model: String) async throws {
         do {
             let response = try await perform(request(path: "models"))
             guard let entries = response["data"] as? [[String: Any]] else { throw ModelError.invalidResponse }
-            let id = configuration.model.lowercased()
+            let id = model.lowercased()
             let aliases = Set([id, id + ":latest", id.hasSuffix(":latest") ? String(id.dropLast(7)) : id])
             for entry in entries {
                 let names = ["id", "model", "name"].compactMap { (entry[$0] as? String)?.lowercased() }
@@ -62,9 +62,10 @@ struct HTTPProvider {
         }
     }
 
-    func models() async throws -> [ModelDescriptor] {
+    func models(speech: Bool = false) async throws -> [ModelDescriptor] {
         if configuration.provider == .ollama { return try await ollamaModels() }
-        let response = try await perform(request(path: "models"))
+        let dedicated = speech && configuration.provider == .openRouter
+        let response = try await perform(request(path: dedicated ? "audio/transcriptions/models" : "models"))
         guard let entries = response["data"] as? [[String: Any]] else { throw ModelError.invalidResponse }
         var seen = Set<String>()
         return entries.compactMap { entry -> ModelDescriptor? in
@@ -72,9 +73,9 @@ struct HTTPProvider {
             if configuration.provider.isLocal, Self.isCloudAlias(id) || Self.isRemote(entry) { return nil }
             let architecture = entry["architecture"] as? [String: Any]
             let output = (architecture?["output_modalities"] ?? entry["output_modalities"]) as? [String]
-            if let output, !output.contains("text") { return nil }
+            if let output, !output.contains("text") && !(speech && output.contains("transcription")) { return nil }
             let input = (architecture?["input_modalities"] ?? entry["input_modalities"]) as? [String]
-            let audio = input?.contains("audio") ?? knownAudioSupport(id)
+            let audio = dedicated ? true : input?.contains("audio") ?? knownAudioSupport(id)
             return ModelDescriptor(id: id, name: entry["name"] as? String ?? id, supportsAudio: audio)
         }.sorted { $0.id < $1.id }
     }
@@ -104,7 +105,8 @@ struct HTTPProvider {
         let url = try Self.endpoint(root, local: configuration.provider.isLocal)
         var request = URLRequest(url: url.appendingPathComponent(path), timeoutInterval: configuration.timeout)
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        if configuration.provider == .ollama || (configuration.provider == .openRouter && path == "models") {
+        if configuration.provider == .ollama || (configuration.provider == .openRouter &&
+            ["models", "audio/transcriptions/models"].contains(path)) {
             return request
         }
         let key = configuration.apiKey

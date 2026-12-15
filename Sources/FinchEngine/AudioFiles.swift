@@ -127,11 +127,17 @@ public enum AudioFiles {
             let n = UInt32(min(pending, Int64(block)))
             mix.frameLength = n
             dest.update(repeating: 0, count: Int(n))
-            for (file, buffer) in zip(files, scratch) where file.framePosition < file.length {
-                try file.read(into: buffer, frameCount: n)
-                guard let src = buffer.int16ChannelData?[0] else { throw Failure.format }
-                for i in 0..<Int(buffer.frameLength) {
-                    dest[i] = Int16(clamping: Int(dest[i]) + Int(src[i]) / files.count)
+            for (file, buffer) in zip(files, scratch) {
+                var filled: UInt32 = 0
+                while filled < n && file.framePosition < file.length {
+                    // A short read can also occur before the end of the file.
+                    try file.read(into: buffer, frameCount: n - filled)
+                    guard buffer.frameLength > 0, let src = buffer.int16ChannelData?[0] else { throw Failure.format }
+                    for i in 0..<Int(buffer.frameLength) {
+                        let j = Int(filled) + i
+                        dest[j] = Int16(clamping: Int(dest[j]) + Int(src[i]) / files.count)
+                    }
+                    filled += buffer.frameLength
                 }
             }
             try writer.write(from: mix)

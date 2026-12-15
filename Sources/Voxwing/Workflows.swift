@@ -4,11 +4,40 @@ import Foundation
 import UniformTypeIdentifiers
 
 struct Answer: Identifiable {
+    struct Source {
+        let meeting: UUID
+        let line: UUID
+    }
+
     let id = UUID()
     let question: String
     let response: String
     let references: [UUID]
     let author: String
+    let sources: [String: Source]
+
+    init(question: String, response: String, records: [Meeting], author: String) {
+        self.question = question
+        self.response = response
+        self.references = records.map(\.id)
+        self.author = author
+        // Model output is untrusted. Only turn an exact, unambiguous timestamp
+        // from the submitted transcript into a local navigation target.
+        let requested = Set(response.matches(of: /\[M[0-9]+ [0-9]+:[0-9]{2}(?::[0-9]{2})?\]/).map { String($0.0) })
+        var matches: [String: Source] = [:]
+        var ambiguous: Set<String> = []
+        if !requested.isEmpty {
+            for (index, record) in records.enumerated() {
+                for phrase in record.utterances {
+                    let label = "[M\(index + 1) \(ClockText.time(phrase.start))]"
+                    guard requested.contains(label) else { continue }
+                    if matches[label] != nil { ambiguous.insert(label) }
+                    matches[label] = Source(meeting: record.id, line: phrase.id)
+                }
+            }
+        }
+        self.sources = matches.filter { !ambiguous.contains($0.key) }
+    }
 }
 
 struct AnalysisChoice {
@@ -180,8 +209,9 @@ extension Workspace {
                 var options = snapshot
                 options.writer = writer
                 guard let configuration = try options.configuration() else { return }
-                draft = try await NotebookIntelligence(config: configuration).transcribe(
+                let raw = try await NotebookIntelligence(config: configuration).transcribe(
                     note, vault: vault, clipSize: Double(options.audioClipSeconds), progress: progress(id))
+                draft = try await refineModelDraft(raw.applying(to: note), settings: options, cues: [])
             } else {
                 draft = try await localDraft(note, preferences: snapshot, cues: [])
             }
@@ -199,17 +229,18 @@ extension Workspace {
         guard let vault else { throw WorkflowError.unavailable }
         return try await FileTranscriber(voices: voices).process(
             note, vault: vault, engine: options.parakeet ? .parakeet : .apple,
-            settings: options.speech, separateSpeakers: options.speakerSeparation,
-            profiles: options.matchVoices ? knownVoices : [], cues: cues, removeEcho: options.removeEcho, progress: progress(note.id))
+            settings: options.speech, separateSpeakers: options.speakerSeparation && preferences.speakerSeparation,
+            profiles: options.matchVoices && preferences.matchVoices ? knownVoices : [],
+            cues: cues, removeEcho: options.removeEcho, progress: progress(note.id))
     }
 
-    func updateTranscript(_ id: UUID, _ draft: TranscriptDraft, replacing: Bool = false) {
+    func updateTranscript(_ id: UUID, _ draft: TranscriptDraft, replacing: Bool = false, complete: Bool = true) {
         vectors[id] = draft.enrollmentVectors
         change(id) { note in
             if replacing { note.prepareForNewTranscript() }
             note = draft.applying(to: note)
             if replacing { note.recap = LocalExtract.recap(for: note) }
-            note.transcriptComplete = note.warnings.isEmpty && !draft.utterances.isEmpty
+            note.transcriptComplete = complete && note.warnings.isEmpty && !draft.utterances.isEmpty
             note.state = .ready
         }
         answers[id] = nil
@@ -228,10 +259,11 @@ extension Workspace {
 
     /// A completed call can trigger local work. Remote analysis always requires
     /// a fresh, explicit choice of provider and payload.
-    func finishLocally(_ id: UUID, cues: [SpeakerCue]) async throws {
+    func completeLocalTranscript(_ id: UUID, cues: [SpeakerCue], options: Preferences) async throws {
         guard let note = meeting(id) else { return }
-        let options = preferences
-        let canTranscribe = options.parakeet ? installed.contains(.parakeet) : speechStatus == .installed
+        let canTranscribe = options.parakeet ? installed.contains(.parakeet) && preferences.parakeet
+            : await LocalSpeech.status(for: options.speech) == .installed
+        try Task.checkCancellation()
         if canTranscribe, !note.tracks.isEmpty {
             do {
                 let draft = try await localDraft(note, preferences: options, cues: cues)
@@ -246,6 +278,12 @@ extension Workspace {
         } else if note.utterances.isEmpty && !note.tracks.isEmpty {
             change(id) { $0.warn("Audio saved. Choose Transcribe to use an audio model, or enable speech in Settings.") }
         }
+    }
+
+    func finishLocally(_ id: UUID, cues: [SpeakerCue], settings: Preferences? = nil) async throws {
+        let options = settings ?? preferences
+        try await completeLocalTranscript(id, cues: cues, options: options)
+        try Task.checkCancellation()
         guard let result = meeting(id), !result.utterances.isEmpty else { return }
         if options.automaticallySummarize, result.recap.isEmpty {
             change(id) { $0.recap = LocalExtract.recap(for: result) }
@@ -323,7 +361,7 @@ extension Workspace {
                 guard let current = meeting(candidate.id) else { return false }
                 return writer.isLocal || !current.localOnly
             }) else { throw WorkflowError.edited }
-            let answer = Answer(question: question, response: response, references: records.map(\.id), author: writer.title)
+            let answer = Answer(question: question, response: response, records: records, author: writer.title)
             answers[id, default: []].append(answer)
         }
     }

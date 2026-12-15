@@ -243,6 +243,7 @@ final class Workspace {
         let granting = share && !local
         let revoking = note.shareWithAgents && !granting || local && !note.localOnly
         if local && !note.localOnly {
+            if let live = session, live.id == id { stopDelivery(live) }
             cancel(id)
             cancel(libraryChat)
         }
@@ -332,8 +333,24 @@ final class Workspace {
         notify("Saved a bookmark at \(ClockText.time(time))")
     }
 
+    /// Reuse a spelling by hand. Prior labels alone never identify a voice.
+    func nameOptions(for note: Meeting) -> [String] {
+        var choices = Set((note.invitees + knownVoices.map(\.name)).compactMap(\.nonEmpty))
+        var recent = Set<String>()
+        for meeting in meetings where meeting.id != note.id && !meeting.localOnly &&
+            meeting.origin != .sample && meeting.state == .ready {
+            for speaker in meeting.speakers where !speaker.isMe && recent.count < 30 {
+                if let name = speaker.name.nonEmpty { recent.insert(name) }
+            }
+            if recent.count == 30 { break }
+        }
+        choices.formUnion(recent)
+        return choices.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
+
     func enroll(name: String, vector: [Float]) throws {
         guard let vault, !voiceStorageError, !vector.isEmpty, let name = name.nonEmpty else { return }
+        guard !knownVoices.contains(where: { $0.vector == vector }) else { return }
         let updated = knownVoices + [KnownVoice(name: name, vector: vector)]
         try vault.saveVoices(updated)
         knownVoices = updated
@@ -432,6 +449,7 @@ final class Workspace {
     }
 
     func shutdown() {
+        session?.revoke()
         installJob?.cancel()
         for job in jobs.values { job.cancel() }
         for id in dirty.union(autosaves.keys) { persist(id) }

@@ -10,11 +10,21 @@ struct SpeakerSheet: View {
     @State private var merge: String?
     @State private var playing = false
     @State private var confirming = false
+    @State private var confirmingProfile = false
+    @State private var preparing = false
+    @State private var prepared: [Float]?
+    @State private var preparationMessage = ""
     private var sample: Utterance? {
         note.utterances.filter { $0.speaker == speaker.id && !$0.overlap }
             .max { min(10, $0.end - $0.start) < min(10, $1.end - $1.start) }
     }
-    private var vector: [Float]? { app.vectors[note.id]?[speaker.id] }
+    private var vector: [Float]? { prepared ?? app.vectors[note.id]?[speaker.id] }
+    private var savedTrack: AudioTrack? {
+        guard !app.demo, !app.voiceStorageError, app.preferences.speakerSeparation,
+              app.installed.contains(.speakers), let track = sample?.track, note.tracks.contains(track),
+              !note.utterances.contains(where: { $0.speaker == speaker.id && $0.track != track }) else { return nil }
+        return track
+    }
 
     init(app: Workspace, note: Meeting, speaker: Speaker) {
         self.app = app
@@ -25,7 +35,7 @@ struct SpeakerSheet: View {
 
     var body: some View {
         EditorSheet(title: speaker.label, icon: "person.crop.circle", action: merge == nil ? "Save" : "Merge…",
-                    enabled: merge != nil || !remember || !name.trimmed.isEmpty, commit: submit) {
+                    enabled: !preparing && (merge != nil || !remember || !name.trimmed.isEmpty), commit: submit) {
             if let sample {
                 HStack(alignment: .top, spacing: 10) {
                     if !note.tracks.isEmpty {
@@ -57,17 +67,31 @@ struct SpeakerSheet: View {
                 }
                 TextField(speaker.isMe ? "You" : "Speaker name", text: $name).textFieldStyle(.roundedBorder)
                     .controlSize(.large).accessibilityLabel("Speaker name")
-                if !note.invitees.isEmpty || !app.knownVoices.isEmpty {
+                let choices = app.nameOptions(for: note)
+                if !choices.isEmpty {
                     Menu("Choose a name") {
-                        ForEach(Array(Set(note.invitees + app.knownVoices.map(\.name))).sorted(), id: \.self) { person in
+                        ForEach(choices, id: \.self) { person in
                             Button(person) { name = person }
                         }
                     }.fixedSize()
                 }
                 VStack(alignment: .leading, spacing: 5) {
-                    if vector != nil && !app.voiceStorageError {
+                    if let vector, let saved = app.knownVoices.first(where: { $0.vector == vector }) {
+                        Text("This sample is already saved as \(saved.name). Edits here apply to this meeting only.")
+                    } else if vector != nil && !app.voiceStorageError {
                         Toggle("Remember this voice on this Mac", isOn: $remember).toggleStyle(.checkbox)
                         Text("With permission, save a voice profile to suggest this name in future meetings. You can forget it in Settings.")
+                    } else if preparing {
+                        HStack {
+                            ProgressView().controlSize(.small)
+                            Text("Checking saved audio on this Mac…")
+                            Button("Stop") { app.cancel(note.id) }.buttonStyle(.link)
+                        }
+                    } else if !preparationMessage.isEmpty {
+                        Text(preparationMessage)
+                    } else if let track = savedTrack {
+                        Button("Prepare voice from saved audio") { prepare(track) }.buttonStyle(.link)
+                        Text("Check for a single voice in these lines. Nothing is saved until you choose to remember it.")
                     } else {
                         Text("This name updates the transcript, summary and tasks in this meeting. To remember a voice, use speaker separation on audio with enough solo speech.")
                     }
@@ -83,12 +107,22 @@ struct SpeakerSheet: View {
                 }
             }
         }
-        .onDisappear { if playing { app.player.pause() } }
+        .onDisappear {
+            if playing { app.player.pause() }
+            if preparing { app.cancel(note.id) }
+        }
+        .confirmationDialog("Remember this voice as \(name.trimmed)?", isPresented: $confirmingProfile, titleVisibility: .visible) {
+            Button("Save voice and name") { save() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Save a voice profile only with this person’s permission. It will be used to suggest their name in future meetings on this Mac.")
+        }
         .confirmationDialog("Combine these speakers throughout this meeting?", isPresented: $confirming, titleVisibility: .visible) {
             if let merge {
                 Button("Merge into \(note.label(merge))", role: .destructive) {
                     app.change(note.id) { $0.mergeSpeaker(speaker.id, into: merge) }
                     app.vectors[note.id]?[speaker.id] = nil
+                    app.vectors[note.id]?[merge] = nil
                     app.sheet = nil
                 }
             }
@@ -98,7 +132,31 @@ struct SpeakerSheet: View {
 
     private func submit() {
         if merge != nil { confirming = true; return }
-        if remember, let vector {
+        if remember { confirmingProfile = true; return }
+        save()
+    }
+
+    private func prepare(_ track: AudioTrack) {
+        guard let vault = app.vault, app.busy[note.id] == nil, !app.screenLocked else { return }
+        let selection = note.utterances.filter { $0.speaker == speaker.id && !$0.overlap }
+            .map { VoiceText(start: $0.start, end: $0.end, text: "") }
+        preparing = true
+        app.run(note.id, "Checking saved voice") {
+            defer { preparing = false }
+            let result = try await app.voices.diarize(vault.audio(track, for: note.id))
+            try Task.checkCancellation()
+            guard !app.screenLocked, app.meeting(note.id)?.utterances == note.utterances,
+                  app.preferences.speakerSeparation else { return }
+            prepared = result.enrollmentVector(for: selection)
+            if prepared == nil {
+                preparationMessage = "Voxwing couldn’t isolate one consistent voice with three seconds of solo speech. You can still name this speaker."
+            }
+        }
+    }
+
+    private func save() {
+        if remember {
+            guard let vector, !app.screenLocked else { return }
             do { try app.enroll(name: String(name.prefix(120)), vector: vector) }
             catch { app.report(error); return }
         }

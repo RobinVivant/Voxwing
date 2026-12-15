@@ -88,7 +88,7 @@ struct CodexTests {
         ])
         let text = try rpc.session.generate(
             model: "gpt-6.3-astra", instructions: "Transcribe", input: "One",
-            audio: AudioClip(format: "wav", base64: fixtureWAV)
+            audio: AudioClip(format: "wav", data: try #require(Data(base64Encoded: fixtureWAV)))
         )
         #expect(text == "finished")
         #expect(rpc.sent.count == 2)

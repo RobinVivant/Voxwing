@@ -5,6 +5,36 @@ import Testing
 
 @Suite(.serialized) @MainActor
 struct WorkspaceTests {
+    @Test func recentNamesAreManualChoicesAndRespectPrivateMeetings() throws {
+        let app = Workspace(demo: true)
+        app.bootstrap()
+        defer { app.shutdown() }
+        var target = Meeting(title: "Review", origin: .room)
+        target.invitees = ["Invitee"]
+        var past = Meeting(title: "Earlier", origin: .call)
+        past.addSpeaker(name: "Lee")
+        past.addSpeaker(name: "Invitee")
+        past.addSpeaker(name: "Myself", isMe: true)
+        var hidden = Meeting(title: "Secret", origin: .call)
+        hidden.addSpeaker(name: "Hidden")
+        hidden.localOnly = true
+        try #require(app.insert(past) && app.insert(hidden) && app.insert(target))
+        #expect(app.nameOptions(for: target) == ["Invitee", "Lee"])
+        app.destroy(.note(past.id))
+        #expect(app.nameOptions(for: target) == ["Invitee"])
+    }
+
+    @Test func anExactVoiceSampleCannotCompeteWithItself() throws {
+        let app = Workspace(demo: true)
+        app.bootstrap()
+        defer { app.shutdown() }
+        let sample = [Float](repeating: 0.125, count: 256)
+        try app.enroll(name: "Taylor", vector: sample)
+        try app.enroll(name: "Taylor", vector: sample)
+        #expect(app.knownVoices.count == 1)
+        #expect(try app.vault?.loadVoices().count == 1)
+    }
+
     @Test func aPastedTranscriptIsSearchableAndSavedWithoutAI() throws {
         let app = Workspace(demo: true)
         app.bootstrap()

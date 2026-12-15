@@ -33,6 +33,7 @@ struct PrivacyTests {
         options.agentAccess = true
         options.writer = .localCompatible
         options.endpoint.model = "local-id"
+        options.endpoint.speech = SpeechAPI(model: "my-speech-api", output: .timed)
         try options.save(to: vault)
         let disk = try Data(contentsOf: home.appending(path: "Settings.v1"))
         #expect(disk.range(of: Data(options.phrases.utf8)) == nil)
@@ -40,6 +41,7 @@ struct PrivacyTests {
         #expect(!restored.agentAccess)
         #expect(restored.phrases == options.phrases)
         #expect(restored.endpoint.model == "local-id")
+        #expect(restored.endpoint.speech == options.endpoint.speech)
         let wrong = try NotebookVault(directory: home, key: SymmetricKey(size: .bits256))
         #expect(throws: (any Error).self) { try Preferences.read(from: wrong) }
     }

@@ -4,6 +4,34 @@ import Testing
 @testable import FinchEngine
 
 @Suite struct MediaTests {
+    @Test func longClipPreservesEverySampleAfterSeeking() throws {
+        let home = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try NotebookVault.makePrivate(home)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let input = home.appending(path: "source.caf")
+        let source = try AudioFiles.writableFile(input)
+        let signal = try #require(AVAudioPCMBuffer(pcmFormat: source.processingFormat, frameCapacity: 416_000))
+        signal.frameLength = signal.frameCapacity
+        let samples = try #require(signal.int16ChannelData?[0])
+        for i in 0..<Int(signal.frameLength) { samples[i] = Int16(truncatingIfNeeded: i) }
+        try source.write(from: signal)
+        source.close()
+        let output = home.appending(path: "clip.wav")
+        try AudioFiles.mix([input], start: 9.6, duration: 15, to: output)
+        let clip = try AVAudioFile(forReading: output, commonFormat: .pcmFormatInt16, interleaved: false)
+        #expect(clip.length == 240_000)
+        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: clip.processingFormat, frameCapacity: 240_000))
+        var frames = 0
+        while frames < 240_000 {
+            try clip.read(into: buffer, frameCount: UInt32(240_000 - frames))
+            try #require(buffer.frameLength > 0)
+            let actual = try #require(buffer.int16ChannelData?[0])
+            let n = Int(buffer.frameLength)
+            try #require(memcmp(actual, samples.advanced(by: 153_600 + frames), n * 2) == 0)
+            frames += n
+        }
+    }
+
     @Test func importNormalizesAndChunkingPreservesDuration() async throws {
         let home = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try NotebookVault.makePrivate(home)

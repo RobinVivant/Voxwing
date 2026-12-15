@@ -31,6 +31,14 @@ public struct SpeechSegment: Sendable, Equatable {
     public let end: Double
     public let text: String
     public let isFinal: Bool
+
+    public init(source: AudioSource, start: Double, end: Double, text: String, isFinal: Bool) {
+        self.source = source
+        self.start = start
+        self.end = end
+        self.text = text
+        self.isFinal = isFinal
+    }
 }
 
 enum SpeechFailure: LocalizedError {

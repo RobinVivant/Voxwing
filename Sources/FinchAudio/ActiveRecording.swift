@@ -12,6 +12,7 @@ private final class RecordingTrack {
     let device: any CaptureDevice
     let writer: TrackWriter
     var analyzer: LiveSpeech?
+    var clips: ClipAccumulator?
     var enabledFrom: UInt64 = 0
     var enabledFrame: Int64 = 0
     var lastPacket: UInt64 = 0
@@ -87,6 +88,7 @@ final class ActiveRecording {
     private var closed = false
 
     init(folder: URL, target: AudioTarget, microphone: Bool, speech: SpeechSettings?,
+         clips: (@Sendable (RecordedClip) -> Void)?,
          events: RecordingEvents, environment: RecorderEnvironment) throws {
         self.folder = folder
         self.events = events
@@ -111,11 +113,14 @@ final class ActiveRecording {
             }
             throw error
         }
-        if let speech {
-            for track in tracks.values {
-                let analyzer = LiveSpeech(source: track.source, settings: speech, events: events)
-                track.analyzer = analyzer
-                track.writer.onBlock = { analyzer.submit($0, frame: $1) }
+        for track in tracks.values {
+            let analyzer = speech.map { LiveSpeech(source: track.source, settings: $0, events: events) }
+            let collector = clips.map { ClipAccumulator(source: track.source, send: $0) }
+            track.analyzer = analyzer
+            track.clips = collector
+            track.writer.onBlock = { block, frame in
+                analyzer?.submit(block, frame: frame)
+                collector?.append(block, frame: frame)
             }
         }
         origin = environment.now()
@@ -227,6 +232,7 @@ final class ActiveRecording {
             catch { events.emit(.warning(error.localizedDescription)) }
             do { try writer.close() }
             catch { events.emit(.warning("Could not finish the \(track.source.rawValue) file. \(error.localizedDescription)")) }
+            track.clips?.flush()
             if let analyzer = track.analyzer { output.analyzers.append(analyzer) }
             if !writer.hasSignal { events.emit(.warning(track.silenceWarning)) }
             do {

@@ -152,7 +152,7 @@ struct SummaryView: View {
             }
         } else {
             ScrollView {
-                VStack(alignment: .leading, spacing: 22) {
+                VStack(alignment: .leading, spacing: 19) {
                     HStack {
                         Heading(text: "Overview", icon: "text.alignleft", color: .blue)
                         Spacer()
@@ -169,7 +169,7 @@ struct SummaryView: View {
                     ForEach(ItemKind.allCases) { kind in
                         let group = note.recap.items.filter { $0.kind == kind }
                         if !group.isEmpty {
-                            VStack(alignment: .leading, spacing: 11) {
+                            VStack(alignment: .leading, spacing: 10) {
                                 Heading(text: kind.title, icon: kind.icon, color: kind.tint)
                                 ForEach(group) { item in RecapRow(app: app, note: note, item: item) }
                             }

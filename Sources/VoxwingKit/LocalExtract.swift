@@ -41,6 +41,14 @@ public enum LocalExtract {
     }
 
     public static func relatedLines(question: String, in meetings: [Meeting], limit: Int = 6) -> [(UUID, Utterance)] {
+        if let kind = ItemKind.allCases.first(where: { $0.title.normalized == question.trimmed.normalized }) {
+            var linked: [(UUID, Utterance)] = []
+            for note in meetings {
+                let cited = Set(note.recap.items.filter { $0.kind == kind && !$0.done }.compactMap(\.citation))
+                linked += note.utterances.filter { cited.contains($0.id) }.map { (note.id, $0) }
+            }
+            if !linked.isEmpty { return Array(linked.prefix(max(0, limit))) }
+        }
         let words = words(in: question)
         var matches: [(UUID, Utterance, Int)] = []
         for note in meetings {
@@ -54,7 +62,8 @@ public enum LocalExtract {
 
     private static func words(in phrase: String) -> Set<String> {
         let stop: Set<String> = ["the", "and", "have", "what", "for", "are", "was", "did", "that", "can", "you",
-                                 "who", "where", "why", "how", "when", "our", "les", "des", "sur", "qui", "que", "est"]
+                                 "who", "where", "why", "how", "when", "will", "would", "could", "should", "our",
+                                 "les", "des", "sur", "qui", "que", "est"]
         return Set(phrase.normalized.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init)
             .filter { $0.count > 2 && !stop.contains($0) })
     }

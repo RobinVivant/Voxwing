@@ -6,6 +6,7 @@ public enum ModelProvider: String, Codable, CaseIterable, Sendable {
 
     /// Local server modes pin requests to loopback. The server itself must be trusted to run on-device.
     public var isLocal: Bool { self == .apple || self == .ollama || self == .localCompatible }
+    public var hasSpeechAPI: Bool { [.openAI, .openRouter, .compatible, .localCompatible].contains(self) }
 }
 
 public enum ModelAPI: String, Codable, CaseIterable, Sendable {
@@ -24,11 +25,14 @@ public struct ModelConfiguration: Sendable, CustomStringConvertible {
     public let baseURL: String
     public let codexPath: String
     public let timeout: TimeInterval
+    public let speech: SpeechAPI?
     let apiKey: String
+    public var hasKey: Bool { !apiKey.isEmpty }
 
     public init(
         provider: ModelProvider, model: String = "", api: ModelAPI = .chatCompletions,
-        baseURL: String = "", apiKey: String = "", codexPath: String = "", timeout: TimeInterval = 180
+        baseURL: String = "", apiKey: String = "", codexPath: String = "", timeout: TimeInterval = 180,
+        speech: SpeechAPI? = nil
     ) {
         self.provider = provider
         self.model = model.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -37,6 +41,7 @@ public struct ModelConfiguration: Sendable, CustomStringConvertible {
         self.apiKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         self.codexPath = codexPath.trimmingCharacters(in: .whitespacesAndNewlines)
         self.timeout = timeout
+        self.speech = speech
     }
 
     public var description: String { "ModelConfiguration(\(provider.rawValue))" }
@@ -175,7 +180,7 @@ public struct ModelClient: Sendable {
         }
     }
 
-    private func requesting<T: Sendable>(_ operation: @escaping @Sendable () async throws -> T) async throws -> T {
+    func requesting<T: Sendable>(_ operation: @escaping @Sendable () async throws -> T) async throws -> T {
         try Task.checkCancellation()
         let timeout = configuration.timeout
         guard timeout.isFinite, timeout > 0, timeout < Double(UInt64.max / 1_000_000_000) else {

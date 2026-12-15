@@ -11,7 +11,7 @@ enum Example {
         note.duration = 1_493
         note.invitees = ["Maya Chen", "Jules Reed"]
         note.speakers[0].suggestedName = "Maya Chen"
-        note.speakers[0].suggestionReason = "You addressed Maya just before this reply"
+        note.speakers[0].suggestionReason = "You addressed Maya just before a reply at 18:12"
         note.tags = ["Mobile", "Launch"]
         note.pinned = true
         func phrase(_ id: String, _ start: Double, _ text: String) -> Utterance {

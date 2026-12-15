@@ -4,7 +4,8 @@ import Foundation
 /// One bounded recording per request. Never pass an arbitrary URL or a local path to a provider.
 struct AudioClip: Sendable {
     let format: String
-    let base64: String
+    let data: Data
+    var base64: String { data.base64EncodedString() }
     var dataURL: String { "data:\(format == "wav" ? "audio/wav" : "audio/mpeg");base64,\(base64)" }
 
     static func load(_ url: URL?) throws -> AudioClip? {
@@ -38,6 +39,6 @@ struct AudioClip: Sendable {
             throw ModelError.invalidAudio
         }
         try Task.checkCancellation()
-        return AudioClip(format: format, base64: data.base64EncodedString())
+        return AudioClip(format: format, data: data)
     }
 }

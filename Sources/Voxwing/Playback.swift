@@ -16,12 +16,13 @@ final class Playback {
 
     func load(_ meeting: Meeting, from vault: NotebookVault) throws {
         if meeting.id == meetingID { return }
-        close()
+        if meetingID != nil { close() }
         var prepared: [AudioTrack: AVAudioPlayer] = [:]
         for track in meeting.tracks {
             let player = try AVAudioPlayer(contentsOf: vault.audio(track, for: meeting.id))
             player.enableRate = true
             player.rate = rate
+            player.volume = muted.contains(track) ? 0 : 1
             guard player.prepareToPlay() else { throw AudioFiles.Failure.conversion }
             prepared[track] = player
         }

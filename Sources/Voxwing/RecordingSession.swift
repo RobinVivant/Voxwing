@@ -10,6 +10,11 @@ final class LiveSession {
     let app: AudioApplication?
     let microphone: Bool
     let room: Bool
+    let plan: CapturePlan?
+    let settings: Preferences
+    let clips: LiveClipQueue?
+    private(set) var delivering: Bool
+    @ObservationIgnored var captionTask: Task<Void, Never>?
     let recorder = MeetingRecorder()
     var phase: Phase = .starting
     var micMuted = false
@@ -23,11 +28,22 @@ final class LiveSession {
     @ObservationIgnored var listener: Task<Void, Never>?
     @ObservationIgnored var ending: Task<Void, Never>?
 
-    init(id: UUID, app: AudioApplication?, microphone: Bool, room: Bool) {
+    init(id: UUID, app: AudioApplication?, microphone: Bool, room: Bool,
+         plan: CapturePlan? = nil, settings: Preferences = Preferences()) {
         self.id = id
         self.app = app
         self.microphone = microphone
         self.room = room
+        self.settings = settings
+        self.plan = plan
+        self.delivering = plan != nil
+        self.clips = plan?.mode == .live ? LiveClipQueue() : nil
+    }
+
+    func revoke() {
+        delivering = false
+        captionTask?.cancel()
+        clips?.finish()
     }
 
     var canControl: Bool { phase == .recording || phase == .paused }
@@ -52,8 +68,12 @@ extension Workspace {
     }
 
     func startRecording(target: AudioTarget, microphone: Bool, title: String, event: CalendarMeeting?,
-                        localOnly: Bool, followCall: Bool) {
+                        localOnly: Bool, followCall: Bool, choice: CaptureChoice = CaptureChoice()) {
         guard let vault, !demo, session == nil, !screenLocked else { return }
+        let plan: CapturePlan?
+        do { plan = try choice.plan(in: preferences, localOnly: localOnly) }
+        catch { report(error); return }
+        guard !screenLocked else { return }
         var application: AudioApplication?
         if case .application(let app) = target { application = app }
         let room = target == .none
@@ -67,13 +87,18 @@ extension Workspace {
         record.localOnly = localOnly
         guard insert(record) else { return }
         let id = record.id
-        let live = LiveSession(id: id, app: application, microphone: microphone, room: room)
+        let live = LiveSession(id: id, app: application, microphone: microphone, room: room,
+                               plan: plan, settings: preferences)
         live.followsCall = followCall
         session = live
         player.close()
         if let application, followCall { detector.follow(application) }
         panels.dismissPrompt()
-        let speech = preferences.liveCaptions && speechStatus == .installed ? preferences.speech : nil
+        let speech = live.clips == nil && preferences.liveCaptions && speechStatus == .installed ? preferences.speech : nil
+        let clipHandler: (@Sendable (RecordedClip) -> Void)?
+        if let clips = live.clips { clipHandler = { clips.send($0) } }
+        else { clipHandler = nil }
+        beginCaptioning(live)
         show(id, tab: .transcript)
         live.listener = Task { [weak self, weak live, recorder = live.recorder] in
             for await event in recorder.events {
@@ -84,12 +109,13 @@ extension Workspace {
         Task {
             do {
                 try await live.recorder.start(folder: vault.directory(for: id), target: target,
-                                              microphone: microphone, speech: speech)
+                                              microphone: microphone, speech: speech, clips: clipHandler)
                 guard session === live, live.phase == .starting else { return }
                 live.phase = .recording
                 if preferences.floatingControls { panels.showControls(self, live: live) }
             } catch {
                 guard session === live, live.phase == .starting else { return }
+                live.revoke()
                 session = nil
                 await live.listener?.value
                 if let note = meeting(id), note.notes.isEmpty, note.utterances.isEmpty,
@@ -104,7 +130,7 @@ extension Workspace {
         }
     }
 
-    private func receive(_ event: RecordingEvent, in live: LiveSession) {
+    func receive(_ event: RecordingEvent, in live: LiveSession) {
         switch event {
         case .levels(let elapsed, let microphone, let system):
             live.elapsed = elapsed
@@ -125,11 +151,12 @@ extension Workspace {
                                      text: line.text, track: mic ? .microphone : .system)
                 let index = note.utterances.lastIndex { $0.start <= item.start }.map { $0 + 1 } ?? 0
                 note.utterances.insert(item, at: index)
-                note.duration = live.elapsed
+                note.duration = max(note.duration, live.elapsed, line.end)
             }
         case .warning(let message):
             change(live.id) { $0.warn(message) }
         case .failed(let reason):
+            live.revoke()
             change(live.id) { $0.warn(reason) }
             stopRecording()
             notice = Notice(message: reason)
@@ -155,12 +182,14 @@ extension Workspace {
     }
 
     func stopRecording(analyze: Bool = true) {
+        if !analyze { session?.revoke() }
         guard let live = session, live.ending == nil else { return }
         let wasStarting = live.phase == .starting
         live.phase = .stopping
         panels.hideControls()
         live.ending = Task {
             let result = await live.recorder.stop()
+            live.clips?.finish()
             await live.listener?.value
             guard session === live else { return }
             let id = live.id
@@ -187,7 +216,8 @@ extension Workspace {
             if selectedID == id { tab = .summary }
             if analyze {
                 run(id, "Finalizing the recording") { [self] in
-                    try await finishLocally(id, cues: live.cues)
+                    defer { live.revoke() }
+                    try await finishCapture(live)
                 }
             }
         }
@@ -196,7 +226,8 @@ extension Workspace {
     func prepareForSleep() {
         server.disconnectClients()
         panels.dismissPrompt()
-        if session != nil { stopRecording() }
+        for id in jobs.keys { cancel(id) }
+        if session != nil { stopRecording(analyze: false) }
         player.pause()
     }
 }

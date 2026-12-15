@@ -134,6 +134,11 @@ struct LivePill: View {
                     Text(ClockText.time(live.elapsed)).font(.body.monospacedDigit().weight(.medium))
                 }
             }.help("Show transcript")
+            if let plan = live.plan, live.delivering {
+                Button("Stop provider requests", systemImage: plan.options.writer.isLocal ? "desktopcomputer" : "cloud.fill") {
+                    owner.stopDelivery(live)
+                }.foregroundStyle(.blue).help("Stop requests to " + plan.options.writer.title + " and keep recording locally")
+            }
             if live.microphone {
                 Button(live.micMuted ? "Unmute recording" : "Mute recording", systemImage: live.micMuted ? "mic.slash.fill" : "mic.fill",
                        action: owner.muteRecording).foregroundStyle(live.micMuted ? Color.orange : .primary)

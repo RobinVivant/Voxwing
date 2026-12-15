@@ -70,8 +70,9 @@ struct TranscriptView: View {
                                 }
                             }
                             if note.utterances.isEmpty && live.interim.isEmpty {
-                                Text(app.preferences.liveCaptions && app.speechStatus == .installed
-                                     ? "Waiting for speech…" : "Audio is being saved. Transcribe it when the recording ends.")
+                                Text(live.clips != nil && live.delivering ? "Captions arrive in short batches as you speak."
+                                     : live.clips == nil && live.settings.liveCaptions && app.speechStatus == .installed
+                                     ? "Waiting for speech…" : "Audio is being saved on this Mac.")
                                     .foregroundStyle(.secondary).padding(10)
                             }
                         }

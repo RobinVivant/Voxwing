@@ -21,7 +21,10 @@ struct AskView: View {
         return available.filter { choices.contains($0.id) }
     }
     private var questions: [String] {
-        if writer == .extracts { return ["Next steps", "Release date", "Who will test the build?"] }
+        if writer == .extracts {
+            if note?.origin == .sample { return ["Next steps", "Release date", "Who will test the build?"] }
+            return ["Next steps", "Decisions", "Open questions"]
+        }
         if note == nil { return ["Which decisions changed?", "What is still open?", "Prepare my next check-in."] }
         return ["What did we decide?", "What did I agree to do?", "Draft a follow-up email."]
     }
@@ -67,7 +70,7 @@ struct AskView: View {
                         ForEach(app.answers[id] ?? []) { answer in
                             SectionSurface {
                                 Text(answer.question).font(.headline).textSelection(.enabled)
-                                Text(answer.response).textSelection(.enabled).lineSpacing(3)
+                                AnswerText(app: app, answer: answer).lineSpacing(3)
                                 FlowLayout {
                                     ForEach(Array(answer.references.enumerated()), id: \.element) { index, ref in
                                         if let source = app.meeting(ref) {
@@ -168,6 +171,57 @@ struct AskView: View {
         app.ask(input, id: id, about: records, with: writer, notes: notes)
         input = ""
         pending = []
+    }
+}
+
+private struct AnswerText: View {
+    let app: Workspace
+    let answer: Answer
+
+    private var attributed: AttributedString {
+        let value = answer.response
+        var result = AttributedString()
+        var start = value.startIndex
+        for token in value.matches(of: /\[M[0-9]+ [0-9]+:[0-9]{2}(?::[0-9]{2})?\]/) {
+            guard let source = answer.sources[String(token.0)] else { continue }
+            result += AttributedString(String(value[start..<token.range.lowerBound]))
+            var link = AttributedString(String(token.0))
+            link.link = URL(string: "voxwing-line://" + source.line.uuidString)
+            result += link
+            start = token.range.upperBound
+        }
+        result += AttributedString(String(value[start...]))
+        return result
+    }
+
+    private func reveal(_ source: Answer.Source) {
+        guard let record = app.meeting(source.meeting),
+              let line = record.utterances.first(where: { $0.id == source.line }) else { return }
+        app.goToLine(line, in: record)
+    }
+
+    @ViewBuilder var body: some View {
+        if answer.sources.isEmpty {
+            Text(answer.response).textSelection(.enabled)
+        } else {
+            Text(attributed).fixedSize(horizontal: false, vertical: true)
+                .environment(\.openURL, OpenURLAction { url in
+                    guard url.scheme == "voxwing-line", let host = url.host, let id = UUID(uuidString: host),
+                          let source = answer.sources.values.first(where: { $0.line == id }) else { return .discarded }
+                    reveal(source)
+                    return .handled
+                })
+                .accessibilityRepresentation {
+                    VStack {
+                        Text(answer.response)
+                        ForEach(answer.sources.keys.sorted(), id: \.self) { label in
+                            if let source = answer.sources[label] {
+                                Button("Show transcript \(label)") { reveal(source) }
+                            }
+                        }
+                    }.accessibilityElement(children: .contain)
+                }
+        }
     }
 }
 

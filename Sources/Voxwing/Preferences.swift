@@ -49,6 +49,9 @@ struct Endpoint: Codable, Equatable, Sendable {
     var api: ModelAPI = .chatCompletions
     var baseURL = ""
     var codexPath = ""
+    var speech: SpeechAPI?
+
+    var transcriptionModel: String { speech?.model ?? model }
 }
 
 enum AudioLifetime: String, Codable, CaseIterable, Identifiable {
@@ -121,7 +124,8 @@ struct Preferences: Codable, Equatable {
         let key = writer.supportsKey ? try SecureStore.readString(keyAccount) : ""
         let config = endpoint
         return ModelConfiguration(provider: provider, model: config.model, api: config.api,
-                                  baseURL: config.baseURL, apiKey: key, codexPath: config.codexPath, timeout: 240)
+                                  baseURL: config.baseURL, apiKey: key, codexPath: config.codexPath, timeout: 240,
+                                  speech: provider.hasSpeechAPI ? config.speech : nil)
     }
 
     static func read(from storage: NotebookVault) throws -> Self {

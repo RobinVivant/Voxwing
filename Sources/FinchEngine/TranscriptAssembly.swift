@@ -114,6 +114,25 @@ public struct FileTranscriber: Sendable {
         separateSpeakers: Bool, profiles: [KnownVoice], cues: [SpeakerCue] = [],
         removeEcho: Bool = false, progress: NotebookIntelligence.Progress = { _ in }
     ) async throws -> TranscriptDraft {
+        try await assemble(note, vault: vault, engine: engine, settings: settings, separateSpeakers: separateSpeakers,
+                           profiles: profiles, cues: cues, removeEcho: removeEcho, progress: progress)
+    }
+
+    /// Keep model text and timestamps. When enabled, one local voice analysis
+    /// per track can link speakers across otherwise independent audio requests.
+    public func refine(
+        _ note: Meeting, vault: NotebookVault, separateSpeakers: Bool, profiles: [KnownVoice],
+        cues: [SpeakerCue] = [], removeEcho: Bool = false, progress: NotebookIntelligence.Progress = { _ in }
+    ) async throws -> TranscriptDraft {
+        try await assemble(note, vault: vault, engine: nil, settings: SpeechSettings(), separateSpeakers: separateSpeakers,
+                           profiles: profiles, cues: cues, removeEcho: removeEcho, progress: progress)
+    }
+
+    private func assemble(
+        _ note: Meeting, vault: NotebookVault, engine: SpeechEngine?, settings: SpeechSettings,
+        separateSpeakers: Bool, profiles: [KnownVoice], cues: [SpeakerCue], removeEcho: Bool,
+        progress: NotebookIntelligence.Progress
+    ) async throws -> TranscriptDraft {
         var all: [AudioTrack: [VoiceLine]] = [:]
         var identities: [AudioTrack: [VoiceSpeaker]] = [:]
         var warnings: [String] = []
@@ -126,8 +145,9 @@ public struct FileTranscriber: Sendable {
             case .system: "call audio"
             case .microphone: "microphone"
             }
-            await progress("Transcribing \(label)")
+            if engine != nil { await progress("Transcribing \(label)") }
             let text: [VoiceText]
+            var original: [VoiceLine] = []
             switch engine {
             case .apple:
                 let segments = try await LocalSpeech.transcribe(file: file, source: track == .microphone ? .microphone : .system,
@@ -135,6 +155,12 @@ public struct FileTranscriber: Sendable {
                 text = segments.map { VoiceText(start: $0.start, end: $0.end, text: $0.text) }
             case .parakeet:
                 text = try await voices.transcribe(file)
+            case nil:
+                let turns = note.utterances.filter { $0.track == track }
+                let speakers = Dictionary(uniqueKeysWithValues: note.speakers.enumerated().map { ($1.id, $0 + 1) })
+                text = turns.map { VoiceText(start: $0.start, end: $0.end, text: $0.text) }
+                original = turns.map { VoiceLine(start: $0.start, end: $0.end, text: $0.text,
+                                                 speakerID: speakers[$0.speaker], overlap: $0.overlap) }
             }
             var analysis = VoiceAnalysis(speakers: [], turns: [])
             if separateSpeakers && !(track == .microphone && note.origin == .call) && !text.isEmpty {
@@ -147,7 +173,7 @@ public struct FileTranscriber: Sendable {
                 }
             }
             identities[track] = analysis.speakers
-            let lines = analysis.attribute(text)
+            let lines = engine == nil && analysis.turns.isEmpty ? original : analysis.attribute(text)
             all[track] = engine == .parakeet ? VoiceLine.grouped(lines) : lines
         }
         if removeEcho, let mic = all[.microphone], let system = all[.system] {

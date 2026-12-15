@@ -3,6 +3,19 @@ import Testing
 @testable import VoxwingKit
 
 @Suite struct ContentTests {
+    @Test func localQuestionsUseOpenTasksAndSkipMatchesOnAuxiliaryWords() throws {
+        var note = try TextImport.parse("Ari: I will test the build.\nBea: I will use a bicycle.\nAri: Who will monitor the weekend?", title: "Test", extension: "txt")
+        note.recap = LocalExtract.recap(for: note)
+        let task = try #require(note.recap.items.firstIndex { $0.body.contains("bicycle") })
+        note.recap.items[task].done = true
+        let next = LocalExtract.relatedLines(question: "Next steps", in: [note])
+        #expect(next.map { $0.1.text } == ["I will test the build."])
+        let match = LocalExtract.relatedLines(question: "Who will test the build?", in: [note])
+        #expect(match.map { $0.1.text } == ["I will test the build."])
+        let questions = LocalExtract.relatedLines(question: "Open questions", in: [note])
+        #expect(questions.map { $0.1.text } == ["Who will monitor the weekend?"])
+    }
+
     @Test func subtitleImportKeepsSpeakerIdentityAndTimes() throws {
         let vtt = """
         WEBVTT

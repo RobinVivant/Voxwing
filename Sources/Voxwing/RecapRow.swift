@@ -27,8 +27,22 @@ struct MentionText: View {
     }
 
     var body: some View {
-        Text(attributed)
-            .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+        Group {
+            if text.contains("[[") {
+                Text(attributed)
+                    .accessibilityRepresentation {
+                        VStack {
+                            Text(note.render(text))
+                            ForEach(note.speakers.filter { text.contains($0.token) }) { speaker in
+                                Button("Name or merge \(speaker.label)") { app.sheet = .speaker(note.id, speaker.id) }
+                                    .disabled(note.state == .recording || app.busy[note.id] != nil)
+                            }
+                        }.accessibilityElement(children: .contain)
+                    }
+            }
+            else { Text(text).textSelection(.enabled) }
+        }
+            .fixedSize(horizontal: false, vertical: true)
             .environment(\.openURL, OpenURLAction { url in
                 guard url.scheme == "voxwing-speaker", let id = url.host, note.speaker(id) != nil,
                       app.busy[note.id] == nil, note.state != .recording else { return .discarded }

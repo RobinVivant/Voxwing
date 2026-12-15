@@ -115,6 +115,7 @@ private struct CaptureSheet: View {
     @State private var event: CalendarMeeting?
     @State private var consent = false
     @State private var local = false
+    @State private var choice: CaptureChoice
     private static let room = "#room"
     private static let system = "#mac"
 
@@ -123,11 +124,19 @@ private struct CaptureSheet: View {
         _source = State(initialValue: app.pendingApp?.id ?? Self.room)
         _event = State(initialValue: app.pendingCalendar)
         _title = State(initialValue: app.pendingCalendar?.title ?? "")
+        _choice = State(initialValue: CaptureChoice(writer: app.preferences.writer.supportsAudio ? app.preferences.writer : .codex))
     }
 
     private var chosen: AudioApplication? { app.applications.first { $0.id == source } }
+    private var endpoint: Endpoint { app.preferences.endpoints[choice.writer.rawValue] ?? choice.writer.defaultSettings }
+    private var speechReady: Bool { app.preferences.parakeet ? app.installed.contains(.parakeet) : app.speechStatus == .installed }
     private var canStart: Bool {
-        consent && (source == Self.room || source == Self.system || chosen != nil) && app.session == nil
+        guard consent, (source == Self.room || source == Self.system || chosen != nil), app.session == nil else { return false }
+        if choice.mode == .device { return true }
+        if choice.mode != .recap && endpoint.transcriptionModel.nonEmpty == nil { return false }
+        guard choice.writer.isLocal || (!local && choice.confirmed), endpoint.model.nonEmpty != nil,
+              !choice.writer.editableEndpoint || endpoint.baseURL.nonEmpty != nil else { return false }
+        return choice.mode != .recap || speechReady
     }
     private var sourceInfo: String {
         if source == Self.room { return "Only the default microphone will be recorded." }
@@ -138,7 +147,7 @@ private struct CaptureSheet: View {
 
     var body: some View {
         EditorSheet(title: "New recording", icon: "record.circle", action: "Start recording",
-                    enabled: canStart, width: 504, commit: start) {
+                    enabled: canStart, width: 534, commit: start) {
             TextField("Meeting title (optional)", text: $title).textFieldStyle(.roundedBorder).controlSize(.large)
             if !app.events.isEmpty {
                 Picker("Calendar", selection: $event) {
@@ -169,15 +178,70 @@ private struct CaptureSheet: View {
             }
             Divider()
             VStack(alignment: .leading, spacing: 9) {
-                Label(app.preferences.liveCaptions && app.speechStatus == .installed
-                      ? "Live captions · \(app.preferences.locale)" : "Record now and transcribe afterward", systemImage: "waveform")
-                Toggle("Private meeting", isOn: $local).toggleStyle(.checkbox)
-                Text("Private meetings block cloud processing and agent access. No recording is sent to a cloud provider automatically.")
-                    .foregroundStyle(.secondary).font(.callout).fixedSize(horizontal: false, vertical: true)
+                HStack {
+                    Picker("Processing", selection: $choice.mode) {
+                        ForEach(CaptureMode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }
+                    Toggle("Private", isOn: $local).toggleStyle(.checkbox)
+                        .help("Block cloud requests and agent access for this meeting.")
+                }
+                if choice.mode == .device {
+                    let live = app.preferences.liveCaptions && app.speechStatus == .installed
+                    Label(live ? "Live captions · \(app.preferences.locale)"
+                          : speechReady ? "Transcribe locally after recording" : "Save audio and choose an engine later",
+                          systemImage: live ? "waveform" : "lock.shield")
+                    Text("No cloud requests. Private meetings also block later cloud processing and agent access.")
+                        .foregroundStyle(.secondary).font(.callout).fixedSize(horizontal: false, vertical: true)
+                } else {
+                    processing
+                }
             }
             Toggle("Everyone has agreed to be recorded.", isOn: $consent).toggleStyle(.checkbox).fontWeight(.medium)
         }
+        .onChange(of: local) { _, flag in
+            if flag && !choice.writer.isLocal { choice.writer = .localCompatible; choice.mode = .device }
+            choice.confirmed = false
+        }
+        .onChange(of: choice.mode) { _, _ in choice.confirmed = false; choice.refine = false }
+        .onChange(of: choice.writer) { _, _ in choice.confirmed = false }
+        .onChange(of: choice.refine) { _, _ in choice.confirmed = false }
+        .onChange(of: source) { _, _ in consent = false; choice.confirmed = false }
+        .onChange(of: mic) { _, _ in choice.confirmed = false }
         .onDisappear { app.pendingCalendar = nil; app.pendingApp = nil }
+    }
+
+    @ViewBuilder private var processing: some View {
+        HStack {
+            ProviderPicker(writer: $choice.writer, localOnly: local, audio: true)
+            Text(endpoint.model.nonEmpty ?? "No model selected").font(.system(.caption, design: .monospaced))
+                .lineLimit(1).truncationMode(.middle).help(endpoint.model)
+            Button("Set up…") { app.sheet = .settings(.intelligence) }.buttonStyle(.link)
+        }
+        if choice.writer.editableEndpoint { Text(endpoint.baseURL).font(.caption).lineLimit(2) }
+        if choice.mode != .recap, let speech = endpoint.speech {
+            Text("Speech model · " + (speech.model.nonEmpty ?? "Choose a model in Settings"))
+                .font(.caption).lineLimit(1).truncationMode(.middle)
+        }
+        if choice.mode == .live {
+            Toggle("Send the tracks again after recording to refine speech and speakers", isOn: $choice.refine)
+                .toggleStyle(.checkbox).fixedSize(horizontal: false, vertical: true)
+        }
+        if choice.mode == .recap && !speechReady {
+            Text("No local speech engine is ready. Choose audio processing or enable speech in Settings.")
+                .foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+        }
+        let payload = switch choice.mode {
+        case .live: "Short audio clips from each track as you speak, then the transcript for a recap."
+        case .after: "Each recorded track after you stop, then the transcript for a recap."
+        case .recap: "Only the transcript after you stop. Audio stays here."
+        case .device: ""
+        }
+        let terms = choice.writer.isLocal ? "Use a trusted local server." : "Usage limits, retention and charges may apply."
+        Text(payload + " " + terms).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        if !choice.writer.isLocal {
+            Toggle("Allow these requests to \(choice.writer.title) for this recording.", isOn: $choice.confirmed)
+                .toggleStyle(.checkbox).fixedSize(horizontal: false, vertical: true)
+        }
     }
 
     private func start() {
@@ -193,7 +257,7 @@ private struct CaptureSheet: View {
         app.sheet = nil
         app.startRecording(target: target, microphone: source == Self.room || mic, title: title, event: event,
                            localOnly: local, followCall: app.preferences.detectMeetings && app.preferences.finishedSetup
-                           && chosen?.hasInput == true && chosen?.hasOutput == true)
+                           && chosen?.hasInput == true && chosen?.hasOutput == true, choice: choice)
     }
 }
 

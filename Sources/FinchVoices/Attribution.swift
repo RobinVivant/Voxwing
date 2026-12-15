@@ -7,6 +7,13 @@ extension VoiceAnalysis {
         let timeline = VoiceTimeline(turns)
         return text.map { timeline.attribute($0) }
     }
+
+    /// Recompute an enrollment after reopening a meeting, without persisting
+    /// embeddings for speakers who have never agreed to be remembered.
+    public func enrollmentVector(for phrases: [VoiceText]) -> [Float]? {
+        guard let id = VoiceTimeline(turns).enrollmentSpeaker(in: phrases) else { return nil }
+        return speakers.first { $0.id == id }?.embedding
+    }
 }
 
 /// Turns can be nested and unsorted. Split the timeline only at actual turn boundaries
@@ -46,6 +53,28 @@ struct VoiceTimeline {
             if active[event.speaker] == 0 { active.removeValue(forKey: event.speaker) }
             start = event.time
         }
+    }
+
+    /// Count each second of selected audio once. Ignore simultaneous voices
+    /// and refuse ambiguous selections, including a mistaken speaker merge.
+    func enrollmentSpeaker(in phrases: [VoiceText]) -> Int? {
+        let valid = phrases.filter { $0.start.isFinite && $0.end.isFinite && $0.end > $0.start }
+        var previousEnd = 0.0
+        var solo = 0.0
+        var speaker: Int?
+        for phrase in valid.sorted(by: { $0.start < $1.start }) {
+            let start = max(phrase.start, previousEnd)
+            guard phrase.end > start else { continue }
+            previousEnd = phrase.end
+            for span in intervals[firstEnding(after: start)...] {
+                guard span.start < phrase.end else { break }
+                guard let id = span.solo else { continue }
+                if let speaker, id != speaker { return nil }
+                speaker = id
+                solo += min(span.end, phrase.end) - max(span.start, start)
+            }
+        }
+        return solo >= VoiceMatcher.minimumSoloSeconds ? speaker : nil
     }
 
     func attribute(_ item: VoiceText) -> VoiceLine {

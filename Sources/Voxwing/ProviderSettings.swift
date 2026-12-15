@@ -11,6 +11,7 @@ struct ProviderSettings: View {
     @State private var description = ""
     @State private var onlyAudio = false
     @State private var showList = false
+    @State private var speechCatalog = false
     @State private var confirmRemove = false
     @State private var filter = ""
     @State private var address = ""
@@ -32,6 +33,7 @@ struct ProviderSettings: View {
                 }
             }
             if provider.supportsAudio { modelRow }
+            if provider.provider?.hasSpeechAPI == true { speechRow }
         }
         .onAppear { reset() }
         .onChange(of: provider) { _, _ in reset() }
@@ -41,7 +43,7 @@ struct ProviderSettings: View {
         Section("Summaries") {
             Toggle("Create summaries automatically", isOn: $app.preferences.automaticallySummarize)
             Hint(provider.isLocal ? "New transcripts use the selected local option."
-                 : "Automatic summaries use local excerpts. Click Summarize on a meeting to send a request to \(provider.title).")
+                 : "Automatic summaries use local excerpts. To use \(provider.title), confirm processing for one recording or click Summarize on a saved meeting.")
             if provider != .extracts {
                 Picker("Default template", selection: $app.preferences.template) {
                     ForEach(NoteTemplate.allCases) { Text($0.rawValue).tag($0) }
@@ -127,17 +129,18 @@ struct ProviderSettings: View {
     private var modelRow: some View {
         VStack(alignment: .leading, spacing: 9) {
             HStack {
-                TextField("Model ID", text: $app.preferences.endpoint.model, prompt: Text("Enter a model ID"))
+                TextField(app.preferences.endpoint.speech == nil ? "Model ID" : "Recap model", text: $app.preferences.endpoint.model,
+                          prompt: Text("Enter a model ID"))
                     .textFieldStyle(.roundedBorder)
                 if loading == nil {
-                    Button(models.isEmpty ? "Load models" : "Refresh", action: load)
+                    Button(models.isEmpty || speechCatalog ? "Load models" : "Refresh") { load(speech: false) }
                         .disabled(changed || !key.isEmpty || app.demo && provider != .openRouter)
                 } else {
                     ProgressView().controlSize(.small)
                     Button("Cancel") { clearModels() }
                 }
             }
-            if !models.isEmpty {
+            if !models.isEmpty && !speechCatalog {
                 HStack {
                     Button("Choose from \(models.count) models…") { showList = true }.buttonStyle(.link)
                         .popover(isPresented: $showList) { modelList }
@@ -148,9 +151,44 @@ struct ProviderSettings: View {
                     }
                 }
             }
-            if let message = description.nonEmpty { Hint(message) }
+            if !speechCatalog, let message = description.nonEmpty { Hint(message) }
             else if provider != .codex && provider != .ollama {
                 Hint("Manual IDs work even when a catalog omits audio capability. Choose a model that accepts the selected format and returns text.")
+            }
+        }
+    }
+
+    @ViewBuilder private var speechRow: some View {
+        Toggle("Use a separate transcription model", isOn: Binding(get: {
+            app.preferences.endpoint.speech != nil
+        }, set: { enabled in
+            clearModels()
+            app.preferences.endpoint.speech = enabled ? SpeechAPI(model: "") : nil
+        }))
+        if let options = app.preferences.endpoint.speech {
+            VStack(alignment: .leading, spacing: 9) {
+                HStack {
+                    TextField("Speech model", text: Binding(get: { app.preferences.endpoint.speech?.model ?? "" },
+                        set: { app.preferences.endpoint.speech?.model = $0 }),
+                        prompt: Text(provider == .openAI ? "gpt-transcribe" : "Speech model ID"))
+                        .textFieldStyle(.roundedBorder)
+                    Button("Browse…") { load(speech: true) }
+                        .disabled(changed || !key.isEmpty || loading != nil || app.demo)
+                        .popover(isPresented: Binding(get: { showList && speechCatalog }, set: { showList = $0 })) { modelList }
+                }
+                Picker("Speech output", selection: Binding(get: { app.preferences.endpoint.speech?.output ?? .text },
+                    set: { app.preferences.endpoint.speech?.output = $0 })) {
+                    Text("Text").tag(SpeechAPI.Output.text)
+                    Text("Timestamps").tag(SpeechAPI.Output.timed)
+                    Text("Speaker labels").tag(SpeechAPI.Output.speakers)
+                }
+                if speechCatalog, let message = description.nonEmpty { Hint(message) }
+                Hint("Live and saved transcription use /audio/transcriptions on this provider. The main model handles summaries and questions.")
+                if options.output == .text {
+                    Hint("Text-only responses get the clip’s start time. Saved recordings use clips of up to 30 seconds.")
+                } else {
+                    Hint("Choose a model that supports the selected format. Speaker labels may cost extra and are independent across clips.")
+                }
             }
         }
     }
@@ -158,7 +196,11 @@ struct ProviderSettings: View {
     private var modelList: some View {
         VStack(spacing: 10) {
             TextField("Search models", text: $filter).textFieldStyle(.roundedBorder)
-            Toggle("Only models marked for audio", isOn: $onlyAudio).frame(maxWidth: .infinity, alignment: .leading)
+            if !speechCatalog {
+                Toggle("Only models marked for audio", isOn: $onlyAudio).frame(maxWidth: .infinity, alignment: .leading)
+            } else if provider != .openRouter {
+                Hint("This server may list all models. Choose one that supports speech-to-text.")
+            }
             Divider()
             let visible = models.filter {
                 (!onlyAudio || $0.supportsAudio == true) && (filter.isEmpty || ($0.name + " " + $0.id).localizedStandardContains(filter))
@@ -167,11 +209,13 @@ struct ProviderSettings: View {
                 LazyVStack(alignment: .leading, spacing: 10) {
                     ForEach(visible) { model in
                         Button {
-                            app.preferences.endpoint.model = model.id
+                            if speechCatalog { app.preferences.endpoint.speech?.model = model.id }
+                            else { app.preferences.endpoint.model = model.id }
                             showList = false
                         } label: {
                             HStack {
-                                Image(systemName: model.id == app.preferences.endpoint.model ? "checkmark" : "circle")
+                                let selected = speechCatalog ? app.preferences.endpoint.speech?.model : app.preferences.endpoint.model
+                                Image(systemName: model.id == selected ? "checkmark" : "circle")
                                     .foregroundStyle(.tint)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(model.name).fontWeight(.medium).lineLimit(1)
@@ -223,13 +267,15 @@ struct ProviderSettings: View {
         loading = nil
         models = []
         showList = false
+        speechCatalog = false
         filter = ""
         description = ""
         onlyAudio = false
     }
 
-    private func load() {
+    private func load(speech: Bool) {
         clearModels()
+        speechCatalog = speech
         loading = Task {
             defer { if !Task.isCancelled { loading = nil } }
             do {
@@ -240,7 +286,8 @@ struct ProviderSettings: View {
                     guard !app.demo, let saved = try app.preferences.configuration() else { return }
                     config = saved
                 }
-                let list = try await ModelClient(configuration: config).models()
+                let client = ModelClient(configuration: config)
+                let list = speech ? try await client.speechModels() : try await client.models()
                 try Task.checkCancellation()
                 models = list
                 if list.isEmpty { description = "No eligible models were returned. You can enter a model ID manually." }

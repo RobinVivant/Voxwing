@@ -4,7 +4,7 @@ import SwiftUI
 enum Wing {
     static let brand = LinearGradient(colors: [Color(red: 0.02, green: 0.75, blue: 0.84), .blue, .indigo],
                                       startPoint: .topLeading, endPoint: .bottomTrailing)
-    static let colors: [Color] = [.purple, .teal, .blue, .pink, .indigo, .orange, .mint, .green]
+    static let colors: [Color] = [.purple, .teal, .orange, .pink, .indigo, .green, .brown, .mint]
     static func color(_ speaker: Speaker) -> Color {
         if speaker.isMe { return .blue }
         return colors[speaker.color % colors.count]
