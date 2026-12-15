@@ -82,11 +82,20 @@ struct PipelineTests {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).caf")
         defer { try? FileManager.default.removeItem(at: url) }
         let writer = try TrackWriter(url: url, inputRate: 48_000)
-        let samples = [Float](repeating: 0.5, count: 4_800)
+        // A repeated first slice has the right length but the wrong waveform.
+        let levels: [Float] = [0.125, -0.5, 0.75, -0.25, 0.375]
+        let samples = levels.flatMap { [Float](repeating: $0, count: 960) }
         try samples.withUnsafeBufferPointer { try writer.append($0, atFrame: 0) }
         try writer.close()
         let output = try AVAudioFile(forReading: url)
         #expect(output.length == 1_600)
+        let block = try #require(AVAudioPCMBuffer(pcmFormat: output.processingFormat, frameCapacity: 1_600))
+        try output.read(into: block)
+        try #require(block.frameLength == 1_600)
+        let pcm = try #require(block.floatChannelData?[0])
+        for (index, level) in levels.enumerated() {
+            #expect(abs(pcm[index * 320 + 160] - level) < 0.003)
+        }
     }
 }
 

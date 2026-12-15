@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import os
 
 enum TrackError: LocalizedError {
     case unsupportedFormat, invalidTime, conversionFailed
@@ -53,7 +54,7 @@ final class TrackWriter {
     }
 
     func append(_ samples: UnsafeBufferPointer<Float>, atFrame start: Int64) throws {
-        guard let data = samples.baseAddress, !samples.isEmpty else { return }
+        guard !samples.isEmpty else { return }
         let delta = start - frames
         // Ignore sub-millisecond rounding and the small, constant converter delay.
         // Larger gaps (including lost buffers) get silence, preserving the other track's clock.
@@ -62,30 +63,37 @@ final class TrackWriter {
             converter.reset()
             try pad(to: start)
         }
-        guard let input = AVAudioPCMBuffer(pcmFormat: converter.inputFormat, frameCapacity: UInt32(samples.count)),
-              let inputData = input.floatChannelData?[0] else { throw TrackError.conversionFailed }
-        let ratio = converter.outputFormat.sampleRate / converter.inputFormat.sampleRate
+        let inputRate = converter.inputFormat.sampleRate
+        let ratio = converter.outputFormat.sampleRate / inputRate
         let capacity = UInt32(ceil(Double(samples.count) * ratio)) + 256
         guard let output = AVAudioPCMBuffer(pcmFormat: converter.outputFormat, frameCapacity: capacity)
         else { throw TrackError.conversionFailed }
         var error: NSError?
-        var supplied = 0
-        let status = converter.convert(to: output, error: &error) { requested, flag in
-            // The converter may ask for only part of a hardware packet. Returning
-            // the whole buffer can cause it to discard the remaining samples.
-            let count = min(Int(requested), samples.count - supplied)
-            guard count > 0 else {
-                flag.pointee = .noDataNow
-                return nil
+        // The macOS 26 SDK imports the input block as @Sendable. Keep this explicit
+        // on newer SDKs too. No borrowed ring pointer or shared PCM buffer escapes.
+        let packet = Array(samples)
+        let supplied = OSAllocatedUnfairLock(initialState: 0)
+        let status = converter.convert(to: output, error: &error) { @Sendable requested, flag in
+            // Return only the requested slice. The converter may discard any excess.
+            flag.pointee = .noDataNow
+            guard requested > 0, supplied.withLock({ $0 }) < packet.count,
+                  let format = AVAudioFormat(standardFormatWithSampleRate: inputRate, channels: 1),
+                  let input = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: min(requested, UInt32(packet.count))),
+                  let destination = input.floatChannelData?[0] else { return nil }
+            let range = supplied.withLock { offset in
+                let start = offset
+                offset += min(Int(requested), packet.count - offset)
+                return start..<offset
             }
-            input.frameLength = UInt32(count)
-            inputData.update(from: data.advanced(by: supplied), count: count)
-            supplied += count
+            guard !range.isEmpty else { return nil }
+            input.frameLength = UInt32(range.count)
+            let frames = UnsafeMutableBufferPointer(start: destination, count: range.count)
+            _ = frames.update(fromContentsOf: packet[range])
             flag.pointee = .haveData
             return input
         }
         if let error { throw error }
-        guard status != .error, supplied == samples.count, let pcm = output.int16ChannelData?[0]
+        guard status != .error, supplied.withLock({ $0 }) == packet.count, let pcm = output.int16ChannelData?[0]
         else { throw TrackError.conversionFailed }
         let skip = delta < -tolerance ? min(Int(-delta), Int(output.frameLength)) : 0
         let count = Int(output.frameLength) - skip
