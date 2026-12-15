@@ -126,6 +126,7 @@ struct LibrarySidebar: View {
     @FocusState private var searching: Bool
 
     var body: some View {
+        let visible = app.visible
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
@@ -147,8 +148,10 @@ struct LibrarySidebar: View {
             List(selection: $app.destination) {
                 Section {
                     Label("Home", systemImage: "house").tag(Destination.library)
-                    Label("Next steps", systemImage: "checklist").tag(Destination.tasks)
-                        .badge(app.meetings.filter { !$0.archived }.reduce(0) { $0 + $1.openActions.count })
+                    // A badge outside the tag can hide the selection value from macOS List.
+                    Label("Next steps", systemImage: "checklist")
+                        .badge(app.openActionCount)
+                        .tag(Destination.tasks)
                     Label("Upcoming", systemImage: "calendar").tag(Destination.calendar)
                     Label("Ask Voxwing", systemImage: "sparkles").tag(Destination.ask)
                 }.font(.body.weight(.medium))
@@ -157,12 +160,12 @@ struct LibrarySidebar: View {
                         Button(tag, systemImage: "xmark.circle.fill") { app.selectedTag = nil }
                             .buttonStyle(.plain).foregroundStyle(.tint)
                     }
-                    ForEach(app.visible) { note in
+                    ForEach(visible) { note in
                         MeetingRow(note: note, busy: app.busy[note.id] != nil)
-                            .tag(Destination.meeting(note.id))
                             .contextMenu { MeetingMenu(app: app, note: note) }
+                            .tag(Destination.meeting(note.id))
                     }
-                    if app.visible.isEmpty {
+                    if visible.isEmpty {
                         Text(app.query.isEmpty ? "No meetings here" : "No results")
                             .font(.callout).foregroundStyle(.secondary)
                     }

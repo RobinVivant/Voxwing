@@ -79,24 +79,37 @@ struct EventRow: View {
     }
 }
 
+struct FollowUpGroup: Identifiable {
+    let note: Meeting
+    let items: [RecapItem]
+    var id: UUID { note.id }
+
+    static func matching(_ meetings: [Meeting], completed: Bool = false, mine: Bool = false,
+                         filter: String = "") -> [Self] {
+        let query = filter.trimmed
+        return meetings.compactMap { note in
+            guard !note.archived else { return nil }
+            let matchesTitle = query.isEmpty || note.title.localizedStandardContains(query)
+            let items = note.recap.items.filter { item in
+                guard item.kind == .action, item.done == completed else { return false }
+                if mine && item.owner.flatMap(note.speaker)?.isMe != true { return false }
+                return matchesTitle || item.due.localizedStandardContains(query)
+                    || item.owner.map { note.label($0).localizedStandardContains(query) } == true
+                    || note.render(item.body).localizedStandardContains(query)
+            }
+            return items.isEmpty ? nil : Self(note: note, items: items)
+        }
+    }
+}
+
 struct FollowUps: View {
     let app: Workspace
     @State private var completed = false
     @State private var mine = false
     @State private var filter = ""
 
-    private func items(_ note: Meeting) -> [RecapItem] {
-        note.recap.items.filter { item in
-            guard item.kind == .action, item.done == completed else { return false }
-            if mine && item.owner.flatMap(note.speaker)?.isMe != true { return false }
-            let owner = item.owner.map(note.label) ?? ""
-            return filter.trimmed.isEmpty || [note.title, owner, note.render(item.body), item.due]
-                .contains(where: { $0.localizedStandardContains(filter.trimmed) })
-        }
-    }
-
     var body: some View {
-        let notes = app.meetings.filter { !$0.archived && !items($0).isEmpty }
+        let groups = FollowUpGroup.matching(app.meetings, completed: completed, mine: mine, filter: filter)
         VStack(alignment: .leading, spacing: 20) {
             HStack {
                 Text("Next steps").font(.largeTitle.bold())
@@ -113,9 +126,12 @@ struct FollowUps: View {
             }
             Divider()
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 25) {
-                    ForEach(notes) { note in
-                        VStack(alignment: .leading, spacing: 10) {
+                LazyVStack(alignment: .leading, spacing: 10) {
+                    ForEach(groups) { group in
+                        let note = group.note
+                        Section {
+                            ForEach(group.items) { RecapRow(app: app, note: note, item: $0) }
+                        } header: {
                             Button { app.show(note.id) } label: {
                                 HStack {
                                     SourceBadge(note: note, size: 25)
@@ -124,11 +140,10 @@ struct FollowUps: View {
                                     Spacer()
                                     Text(note.startedAt, style: .date).font(.callout).foregroundStyle(.secondary)
                                 }.contentShape(Rectangle())
-                            }.buttonStyle(.plain)
-                            ForEach(items(note)) { RecapRow(app: app, note: note, item: $0) }
+                            }.buttonStyle(.plain).padding(.top, group.id == groups.first?.id ? 0 : 15)
                         }
                     }
-                    if notes.isEmpty {
+                    if groups.isEmpty {
                         ContentUnavailableView(completed ? "No completed tasks" : "No open tasks",
                                                systemImage: "checkmark.circle",
                                                description: Text("Tasks from unarchived meeting summaries appear here."))

@@ -5,6 +5,7 @@ struct HomeView: View {
     @Bindable var app: Workspace
 
     var body: some View {
+        let recent = Array(app.meetings.lazy.filter { !$0.archived }.prefix(6))
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
                 if !app.preferences.finishedSetup { welcome }
@@ -28,7 +29,7 @@ struct HomeView: View {
                     Heading(text: "Up next", icon: "calendar", color: .red)
                     EventRow(app: app, event: event)
                 }
-                if app.meetings.filter({ !$0.archived }).isEmpty {
+                if recent.isEmpty {
                     SectionSurface {
                         HStack(spacing: 14) {
                             Image(systemName: "person.2.wave.2").font(.largeTitle).foregroundStyle(Wing.brand)
@@ -46,7 +47,7 @@ struct HomeView: View {
                 } else {
                     Heading(text: "Recent meetings", icon: "clock", color: .blue)
                     VStack(spacing: 0) {
-                        ForEach(app.meetings.filter { !$0.archived }.prefix(6)) { note in
+                        ForEach(recent) { note in
                             Button { app.show(note.id) } label: {
                                 HStack(spacing: 12) {
                                     SourceBadge(note: note, size: 37)
