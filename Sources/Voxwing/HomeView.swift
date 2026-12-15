@@ -1,0 +1,111 @@
+import FinchEngine
+import SwiftUI
+
+struct HomeView: View {
+    @Bindable var app: Workspace
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 22) {
+                if !app.preferences.finishedSetup { welcome }
+                else {
+                    HStack(spacing: 14) {
+                        BrandMark(size: 68)
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text("Your meetings").font(.largeTitle.bold())
+                            Text(Date.now.formatted(.dateTime.weekday(.wide).month(.wide).day()))
+                                .font(.title3).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                HStack(spacing: 12) {
+                    startAction("Record", "record.circle", .red) { app.setupRecording() }
+                    startAction("Import files", "square.and.arrow.down", .blue) { app.importPanel() }
+                    startAction("Paste text", "doc.on.clipboard", .teal) { app.sheet = .paste }
+                    startAction("New note", "square.and.pencil", .orange) { app.newNote() }
+                }
+                if let event = app.events.first {
+                    Heading(text: "Up next", icon: "calendar", color: .red)
+                    EventRow(app: app, event: event)
+                }
+                if app.meetings.filter({ !$0.archived }).isEmpty {
+                    SectionSurface {
+                        HStack(spacing: 14) {
+                            Image(systemName: "person.2.wave.2").font(.largeTitle).foregroundStyle(Wing.brand)
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text("Try a meeting").font(.headline)
+                                Text("Name a speaker, check a decision or finish a task in a short example.")
+                                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            }
+                            Spacer()
+                            Button("Open example", action: app.addExample).buttonStyle(.glass)
+                        }
+                    }
+                    Text("You can also drop audio, movies, text or subtitles anywhere in this window.")
+                        .font(.callout).foregroundStyle(.secondary)
+                } else {
+                    Heading(text: "Recent meetings", icon: "clock", color: .blue)
+                    VStack(spacing: 0) {
+                        ForEach(app.meetings.filter { !$0.archived }.prefix(6)) { note in
+                            Button { app.show(note.id) } label: {
+                                HStack(spacing: 12) {
+                                    SourceBadge(note: note, size: 37)
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(note.title).font(.headline).lineLimit(1)
+                                        Text(note.render(note.recap.overview).nonEmpty ?? note.notes.nonEmpty ?? note.displaySource)
+                                            .foregroundStyle(.secondary).lineLimit(1)
+                                    }
+                                    Spacer()
+                                    Text(note.startedAt, style: .date).font(.callout).foregroundStyle(.secondary)
+                                    Image(systemName: "chevron.right").foregroundStyle(.tertiary).imageScale(.small)
+                                }.contentShape(Rectangle()).padding(.vertical, 12)
+                            }.buttonStyle(.plain).contextMenu { MeetingMenu(app: app, note: note) }
+                            Divider()
+                        }
+                    }
+                }
+            }.frame(maxWidth: 820, alignment: .leading).padding(32).frame(maxWidth: .infinity)
+        }
+    }
+
+    private var welcome: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            HStack(spacing: 14) {
+                BrandMark(size: 82)
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("Welcome to Voxwing").font(.largeTitle.bold())
+                    Text("Keep the words, decisions and next steps from each call.")
+                        .foregroundStyle(.secondary).font(.title3).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            SectionSurface(padding: 20) {
+                Toggle("Offer to record when a call starts", isOn: $app.preferences.detectMeetings)
+                    .toggleStyle(.switch).font(.headline)
+                Text("Voxwing checks which apps use both input and output. It asks before recording. Get everyone’s permission first.")
+                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Divider()
+                Label("Your library stays on this Mac", systemImage: "lock.shield").font(.headline)
+                Text("Start with local excerpts. If Apple speech is already available, you can get live captions too. AI providers and speech downloads are optional.")
+                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                HStack {
+                    Button("Choose a provider…") { app.sheet = .settings(.intelligence) }.buttonStyle(.link)
+                    Spacer()
+                    Button("Get started") { app.preferences.finishedSetup = true }
+                        .buttonStyle(.glassProminent).controlSize(.large).keyboardShortcut(.defaultAction)
+                }.padding(.top, 4)
+            }
+        }
+    }
+
+    private func startAction(_ name: String, _ symbol: String, _ color: Color, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 10) {
+                Image(systemName: symbol).font(.title2).foregroundStyle(color)
+                Text(name).font(.body.weight(.medium)).lineLimit(1)
+            }.frame(maxWidth: .infinity).padding(.vertical, 16)
+                .background(color.opacity(0.075), in: .rect(cornerRadius: 16))
+                .overlay(RoundedRectangle(cornerRadius: 16).stroke(color.opacity(0.12)))
+                .contentShape(.rect(cornerRadius: 16))
+        }.buttonStyle(.plain)
+    }
+}

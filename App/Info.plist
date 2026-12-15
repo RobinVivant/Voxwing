@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key><string>en</string>
+    <key>CFBundleDisplayName</key><string>Voxwing</string>
+    <key>CFBundleExecutable</key><string>$(EXECUTABLE_NAME)</string>
+    <key>CFBundleIdentifier</key><string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+    <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+    <key>CFBundleName</key><string>$(PRODUCT_NAME)</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>$(MARKETING_VERSION)</string>
+    <key>CFBundleVersion</key><string>$(CURRENT_PROJECT_VERSION)</string>
+    <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
+    <key>LSMinimumSystemVersion</key><string>$(MACOSX_DEPLOYMENT_TARGET)</string>
+    <key>LSRequiresNativeExecution</key><true/>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>NSHumanReadableCopyright</key><string>© 2026 Robin Vivant. MIT License.</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Record your voice in a call or capture a conversation in the room. You can turn the microphone off for each recording.</string>
+    <key>NSAudioCaptureUsageDescription</key>
+    <string>Record the other side of a call from the app you select or, if you choose, all Mac audio.</string>
+    <key>NSSpeechRecognitionUsageDescription</key>
+    <string>Transcribe speech locally for live captions and the saved transcript.</string>
+    <key>NSCalendarsFullAccessUsageDescription</key>
+    <string>Show upcoming meetings, suggest titles and match invitees with speakers. Voxwing only reads events.</string>
+    <key>NSAppTransportSecurity</key>
+    <dict><key>NSAllowsLocalNetworking</key><true/></dict>
+    <key>CFBundleDocumentTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeName</key><string>Meeting recording or transcript</string>
+            <key>CFBundleTypeRole</key><string>Viewer</string>
+            <key>LSHandlerRank</key><string>Alternate</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>public.audio</string>
+                <string>public.movie</string>
+                <string>public.plain-text</string>
+                <string>public.webvtt</string>
+                <string>org.matroska.srt</string>
+            </array>
+        </dict>
+    </array>
+</dict>
+</plist>

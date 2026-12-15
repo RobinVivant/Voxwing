@@ -1,0 +1,419 @@
+import AppKit
+import CryptoKit
+import FinchEngine
+import Observation
+import SwiftUI
+import UniformTypeIdentifiers
+
+enum Destination: Hashable {
+    case library, tasks, calendar, ask, meeting(UUID)
+}
+
+enum MeetingTab: String, CaseIterable, Identifiable {
+    case summary = "Summary", transcript = "Transcript", notes = "Notes", ask = "Ask"
+    var id: String { rawValue }
+}
+
+enum CollectionFilter: String, CaseIterable, Identifiable {
+    case recent = "Recent", pinned = "Pinned", archive = "Archive"
+    var id: String { rawValue }
+}
+
+enum SettingsPage: String, CaseIterable, Identifiable {
+    case general = "General", recording = "Recording", models = "Speech", intelligence = "Intelligence"
+    case privacy = "Privacy", voices = "Voices", agents = "Agent access", about = "About"
+    var id: String { rawValue }
+    var symbol: String {
+        switch self {
+        case .general: "gearshape"
+        case .recording: "record.circle"
+        case .models: "waveform"
+        case .intelligence: "sparkles"
+        case .privacy: "lock.shield"
+        case .voices: "person.wave.2"
+        case .agents: "terminal"
+        case .about: "info.circle"
+        }
+    }
+}
+
+enum Presentation: Identifiable {
+    case capture, settings(SettingsPage), speaker(UUID, String), editLine(UUID, UUID)
+    case recap(UUID), editItem(UUID, UUID?), organize(UUID), paste, transcribe(UUID), editRecap(UUID)
+    var id: String { String(describing: self) }
+}
+
+enum DestructiveAction: Identifiable {
+    case note(UUID), audio(UUID), voice(UUID), model(VoiceModel), retention(AudioLifetime)
+    var id: String { String(describing: self) }
+    var title: String {
+        switch self {
+        case .note: "Delete this meeting and its recording?"
+        case .audio: "Delete the saved audio? Your notes and transcript will stay."
+        case .voice: "Forget this voice? Existing speaker names will stay."
+        case .model: "Remove the downloaded model from this Mac?"
+        case .retention: "Apply this setting to saved recordings? Expired audio will be deleted permanently."
+        }
+    }
+}
+
+struct Notice: Identifiable {
+    let id = UUID()
+    let message: String
+}
+
+@MainActor @Observable
+final class Workspace {
+    let demo: Bool
+    var preferences: Preferences {
+        didSet {
+            guard !demo && oldValue != preferences else { return }
+            preferences.save()
+            preferencesChanged(oldValue)
+        }
+    }
+    var destination: Destination? = .library {
+        didSet {
+            if oldValue != destination {
+                player.close()
+                tab = .summary
+                findText = ""
+                revealLine = nil
+            }
+        }
+    }
+    var tab = MeetingTab.summary
+    var query = ""
+    var findText = ""
+    var filter = CollectionFilter.recent
+    var selectedTag: String?
+    var revealLine: UUID?
+    var sheet: Presentation?
+    var confirmation: DestructiveAction?
+    var notice: Notice?
+    var banner: String?
+    var launchFailure: String?
+    var meetings: [Meeting] = []
+    var knownVoices: [KnownVoice] = []
+    var voiceStorageError = false
+    var busy: [UUID: String] = [:]
+    var jobIDs: [UUID: UUID] = [:]
+    var progressText = ""
+    var answers: [UUID: [Answer]] = [:]
+    var installed: Set<VoiceModel> = []
+    var localeList: [String] = []
+    var speechStatus: SpeechAssetStatus?
+    var installing: String?
+    var installProgress: Double = 0
+    var applications: [AudioApplication] = []
+    var detectionIssue: String?
+    var pendingApp: AudioApplication?
+    var pendingCalendar: CalendarMeeting?
+    var events: [CalendarMeeting] = []
+    var session: LiveSession?
+    var clockStarted = false
+    var agentStatus = false
+    var shortcutStatus: String?
+    var hasBooted = false
+    let player = Playback()
+    let voices = VoiceEngine()
+    let calendar = MeetingCalendar()
+    let libraryChat = UUID()
+    @ObservationIgnored var index: LibraryIndex?
+    @ObservationIgnored var vault: NotebookVault?
+    @ObservationIgnored var vectors: [UUID: [String: [Float]]] = [:]
+    @ObservationIgnored var autosaves: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored var jobs: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored var installJob: Task<Void, Never>?
+    @ObservationIgnored var bannerTask: Task<Void, Never>?
+    @ObservationIgnored var detectionTask: Task<Void, Never>?
+    @ObservationIgnored var detector = CallDetector()
+    @ObservationIgnored var panels = FloatingPanels()
+    @ObservationIgnored var shortcuts = ShortcutController()
+    @ObservationIgnored var server = AgentBridgeServer()
+    @ObservationIgnored var openWindow: (() -> Void)?
+    @ObservationIgnored var reminderIDs = Set<String>()
+    @ObservationIgnored var screenLocked = false
+
+    init(demo: Bool = CommandLine.arguments.contains("--demo")) {
+        self.demo = demo
+        var options = demo ? Preferences() : Preferences.read()
+        if demo {
+            options.finishedSetup = true
+            options.detectMeetings = false
+            options.floatingControls = false
+        }
+        preferences = options
+    }
+
+    var selectedID: UUID? {
+        if case .meeting(let id) = destination { return id }
+        return nil
+    }
+    var selected: Meeting? { selectedID.flatMap(meeting) }
+    var tags: [String] { Set(meetings.flatMap(\.tags)).sorted() }
+    var visible: [Meeting] {
+        let eligible = meetings.filter { note in
+            if let selectedTag, !note.tags.contains(selectedTag) { return false }
+            switch filter {
+            case .recent: return !note.archived
+            case .pinned: return note.pinned && !note.archived
+            case .archive: return note.archived
+            }
+        }
+        if query.trimmed.isEmpty { return eligible }
+        if let result = try? index?.search(query) {
+            let lookup = Dictionary(uniqueKeysWithValues: eligible.map { ($0.id, $0) })
+            return result.compactMap { lookup[$0] }
+        }
+        return eligible.filter { ($0.title + " " + $0.export(.markdown)).localizedStandardContains(query) }
+    }
+
+    func bootstrap() {
+        guard !hasBooted else { return }
+        launchFailure = nil
+        do {
+            let root = demo ? URL.temporaryDirectory.appending(path: "VoxwingDemo-" + UUID().uuidString) : Product.supportDirectory
+            let key = try demo ? SymmetricKey(size: .bits256) : SecureStore.libraryKey(root: root)
+            let storage = try NotebookVault(directory: root, key: key)
+            let read = try storage.load()
+            vault = storage
+            meetings = demo ? Example.library() : read.meetings
+            if !read.unreadable.isEmpty {
+                notice = Notice(message: "\(read.unreadable.count) saved meeting(s) could not be decrypted. The original files have been preserved.")
+            }
+            do { knownVoices = try storage.loadVoices() }
+            catch {
+                voiceStorageError = true
+                notice = Notice(message: "The voice library could not be read. Voice enrollment is disabled to protect existing profiles.")
+            }
+            index = try? LibraryIndex()
+            for i in meetings.indices {
+                if meetings[i].state == .interrupted {
+                    let recovered = meetings[i].tracks.compactMap { try? AudioFiles.duration(storage.audio($0, for: meetings[i].id)) }
+                    if let duration = recovered.max() { meetings[i].duration = duration }
+                }
+                try? index?.update(meetings[i])
+            }
+            if demo, let first = meetings.first { destination = .meeting(first.id) }
+            hasBooted = true
+            if !demo {
+                applyRetention()
+                configureServices()
+                Task { await refreshModels() }
+            }
+        } catch { launchFailure = error.localizedDescription }
+    }
+
+    func activate() {
+        openWindow?()
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func present(_ item: Presentation) {
+        activate()
+        sheet = item
+    }
+
+    func show(_ id: UUID, tab next: MeetingTab = .summary) {
+        destination = .meeting(id)
+        tab = next
+    }
+
+    func goToLine(_ line: Utterance, in note: Meeting) {
+        show(note.id, tab: .transcript)
+        findText = ""
+        revealLine = line.id
+        if !note.tracks.isEmpty { play(note, from: line.start) }
+    }
+
+    func meeting(_ id: UUID) -> Meeting? { meetings.first { $0.id == id } }
+
+    func setPrivacy(_ id: UUID, local: Bool, share: Bool) {
+        guard let note = meeting(id) else { return }
+        if local && !note.localOnly {
+            cancel(id)
+            cancel(libraryChat)
+        }
+        change(id) {
+            $0.localOnly = local
+            $0.shareWithAgents = share && !local
+        }
+    }
+
+    func notify(_ message: String) {
+        bannerTask?.cancel()
+        banner = message
+        bannerTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(4))
+            if !Task.isCancelled { self?.banner = nil }
+        }
+    }
+
+    func report(_ error: Error) {
+        if !(error is CancellationError) { notice = Notice(message: error.localizedDescription) }
+    }
+
+    @discardableResult
+    func insert(_ note: Meeting) -> Bool {
+        guard let vault, !meetings.contains(where: { $0.id == note.id }) else { return false }
+        do {
+            try vault.save(note)
+            meetings.insert(note, at: 0)
+            try? index?.update(note)
+            return true
+        } catch { report(error); return false }
+    }
+
+    func change(_ id: UUID, delayed: Bool = false, _ update: (inout Meeting) -> Void) {
+        guard let i = meetings.firstIndex(where: { $0.id == id }) else { return }
+        update(&meetings[i])
+        if delayed {
+            if autosaves[id] != nil { return }
+            autosaves[id] = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(650))
+                if !Task.isCancelled { self?.persist(id) }
+            }
+        } else { persist(id) }
+    }
+
+    @discardableResult
+    func persist(_ id: UUID) -> Bool {
+        autosaves.removeValue(forKey: id)?.cancel()
+        guard let note = meeting(id), let vault else { return false }
+        do {
+            try vault.save(note)
+            do { try index?.update(note) } catch { index = nil }
+            return true
+        } catch { report(error); return false }
+    }
+
+    func newNote() {
+        let note = Meeting(title: "Untitled meeting", origin: .note)
+        if insert(note) { show(note.id, tab: .notes) }
+    }
+
+    func addExample() {
+        if let existing = meetings.first(where: { $0.origin == .sample }) {
+            show(existing.id)
+            return
+        }
+        let note = Example.review()
+        if insert(note) { show(note.id) }
+    }
+
+    func addBookmark(_ id: UUID, at time: Double, text: String = "") {
+        let marker = Bookmark(time: time, text: text.nonEmpty ?? "Moment at \(ClockText.time(time))")
+        change(id) { $0.bookmarks.append(marker) }
+        notify("Saved a bookmark at \(ClockText.time(time))")
+    }
+
+    func enroll(name: String, vector: [Float]) throws {
+        guard let vault, !voiceStorageError, !vector.isEmpty, let name = name.nonEmpty else { return }
+        let updated = knownVoices + [KnownVoice(name: name, vector: vector)]
+        try vault.saveVoices(updated)
+        knownVoices = updated
+        preferences.matchVoices = true
+        notify("Saved \(name)’s voice on this Mac.")
+    }
+
+    func destroy(_ action: DestructiveAction) {
+        guard let vault else { return }
+        do {
+            switch action {
+            case .note(let id):
+                guard session?.id != id, jobs[id] == nil else { return }
+                cancel(libraryChat)
+                if player.meetingID == id { player.close() }
+                try vault.erase(id)
+                autosaves.removeValue(forKey: id)?.cancel()
+                try? index?.delete(id)
+                if selectedID == id { destination = .library }
+                meetings.removeAll { $0.id == id }
+                vectors[id] = nil
+                answers[id] = nil
+                answers[libraryChat] = nil
+            case .audio(let id):
+                guard session?.id != id, jobs[id] == nil else { return }
+                try eraseAudio(id)
+            case .voice(let id):
+                guard !voiceStorageError else { return }
+                let updated = knownVoices.filter { $0.id != id }
+                try vault.saveVoices(updated)
+                knownVoices = updated
+            case .model(let model):
+                Task {
+                    do {
+                        try await voices.remove(model)
+                        if model == .speakers { preferences.speakerSeparation = false }
+                        else { preferences.parakeet = false }
+                        await refreshModels()
+                    } catch { report(error) }
+                }
+            case .retention(let policy):
+                preferences.lifetime = policy
+                applyRetention()
+            }
+        } catch { report(error) }
+    }
+
+    func eraseAudio(_ id: UUID) throws {
+        if player.meetingID == id { player.close() }
+        try vault?.removeAudio(id)
+        vectors[id] = nil
+        change(id) { $0.tracks = [] }
+    }
+
+    func applyRetention() {
+        for note in meetings where note.state == .ready && !note.tracks.isEmpty && busy[note.id] == nil {
+            if let days = preferences.lifetime.days {
+                if Date.now.timeIntervalSince(note.startedAt) < Double(days) * 86_400 { continue }
+            } else if preferences.lifetime != .onTranscript || note.utterances.isEmpty || !note.warnings.isEmpty { continue }
+            guard persist(note.id) else { continue }
+            do { try eraseAudio(note.id) } catch { report(error) }
+        }
+    }
+
+    func play(_ note: Meeting, from offset: Double? = nil, for duration: Double? = nil) {
+        guard let vault else { return }
+        do {
+            try player.load(note, from: vault)
+            player.play(from: offset, for: duration)
+        } catch { report(error) }
+    }
+
+    func copy(_ text: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        notify("Copied to the clipboard")
+    }
+
+    func export(_ note: Meeting, format: ExportFormat) {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [UTType(filenameExtension: format.rawValue) ?? .plainText]
+        panel.nameFieldStringValue = note.title.replacingOccurrences(of: "/", with: "-") + "." + format.rawValue
+        panel.begin { [weak self] result in
+            guard result == .OK, let url = panel.url else { return }
+            do {
+                let text = note.export(format)
+                guard !text.isEmpty else { throw IntelligenceFailure.noContent }
+                try text.write(to: url, atomically: true, encoding: .utf8)
+                self?.notify("Saved \(url.lastPathComponent)")
+            } catch { self?.report(error) }
+        }
+    }
+
+    func shutdown() {
+        installJob?.cancel()
+        for job in jobs.values { job.cancel() }
+        for id in Array(autosaves.keys) { persist(id) }
+        player.close()
+        detectionTask?.cancel()
+        shortcuts.stop()
+        server.stop()
+        panels.closeAll()
+        if demo, let vault, vault.root.lastPathComponent.hasPrefix("VoxwingDemo-") {
+            try? FileManager.default.removeItem(at: vault.root)
+        }
+    }
+}

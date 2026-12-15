@@ -1,0 +1,136 @@
+import FinchEngine
+import SwiftUI
+
+struct AnalysisSheet: View {
+    let app: Workspace
+    let note: Meeting
+    let transcribe: Bool
+    @State private var choice: AnalysisChoice
+    @State private var speech: Bool
+    @State private var confirmed = false
+    @State private var replace = false
+
+    init(app: Workspace, note: Meeting, transcribe: Bool) {
+        self.app = app
+        self.note = note
+        self.transcribe = transcribe
+        var initial = AnalysisChoice(app.preferences, for: note)
+        let suggestedSpeech = !initial.writer.supportsAudio
+        if transcribe && suggestedSpeech { initial.writer = note.localOnly ? .localCompatible : .codex }
+        if !transcribe && note.utterances.isEmpty {
+            initial.includeNotes = !note.notes.trimmed.isEmpty
+            initial.attachAudio = !note.tracks.isEmpty && initial.writer.supportsAudio
+        }
+        _choice = State(initialValue: initial)
+        _speech = State(initialValue: transcribe && suggestedSpeech && (app.preferences.parakeet || app.speechStatus == .installed))
+    }
+
+    private var provider: Writer { choice.writer }
+    private var endpoint: Endpoint { app.preferences.endpoints[provider.rawValue] ?? provider.defaultSettings }
+    private var cloud: Bool { !speech && !provider.isLocal }
+    private var needsReplacement: Bool { transcribe && (!note.utterances.isEmpty || !note.recap.isEmpty) }
+    private var speechReady: Bool { app.preferences.parakeet ? app.installed.contains(.parakeet) : app.speechStatus == .installed }
+
+    private var valid: Bool {
+        guard !cloud || confirmed, !needsReplacement || replace, !note.localOnly || !cloud else { return false }
+        if speech { return speechReady }
+        if provider == .apple && !ModelClient.appleAvailable { return false }
+        if provider.supportsAudio && endpoint.model.trimmed.isEmpty { return false }
+        if provider.editableEndpoint && endpoint.baseURL.trimmed.isEmpty { return false }
+        if transcribe || choice.mode == .audio { return !note.tracks.isEmpty }
+        return !note.utterances.isEmpty || !note.notes.trimmed.isEmpty && (choice.includeNotes || provider == .extracts)
+    }
+
+    private var payload: String {
+        if transcribe { return "recorded audio from each track" }
+        var values: [String] = []
+        if choice.mode == .audio { values.append("recorded audio") }
+        if !note.utterances.isEmpty { values.append("transcript with speaker codes") }
+        if choice.includeNotes && !note.notes.trimmed.isEmpty { values.append("my notes") }
+        return values.formatted(.list(type: .and))
+    }
+
+    var body: some View {
+        EditorSheet(title: transcribe ? "Transcribe audio" : "Summarize meeting", icon: transcribe ? "waveform" : "sparkles",
+                    action: transcribe ? "Transcribe" : "Summarize", enabled: valid, width: 510, commit: submit) {
+            if transcribe {
+                Picker("Engine", selection: $speech) {
+                    Text("On-device speech").tag(true)
+                    Text("Audio model").tag(false)
+                }.pickerStyle(.segmented).labelsHidden()
+            }
+            if speech {
+                HStack {
+                    Label(app.preferences.parakeet ? "Parakeet multilingual" : "Apple Speech · \(app.preferences.locale)",
+                          systemImage: "waveform")
+                    Spacer()
+                    Button("Speech settings…") { app.sheet = .settings(.models) }.buttonStyle(.link)
+                }
+                if !speechReady {
+                    Text("This speech asset is unavailable. Use an audio model or choose an available language in Settings.")
+                        .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            } else {
+                ProviderPicker(writer: $choice.writer, localOnly: note.localOnly, audio: transcribe)
+                HStack {
+                    if provider.supportsAudio {
+                        Text(endpoint.model.nonEmpty ?? "Choose a model in Settings").lineLimit(1)
+                            .font(.system(.callout, design: .monospaced))
+                    } else if provider == .apple && !ModelClient.appleAvailable {
+                        Text("Apple Intelligence is unavailable.").foregroundStyle(.orange)
+                    } else if provider == .extracts {
+                        Text("Extract key passages without a model.").foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("Set up…") { app.sheet = .settings(.intelligence) }.buttonStyle(.link)
+                }
+                if !transcribe && provider != .extracts {
+                    Picker("Template", selection: $choice.template) {
+                        ForEach(NoteTemplate.allCases) { Text($0.rawValue).tag($0) }
+                    }
+                    if provider.supportsAudio && !note.tracks.isEmpty {
+                        Toggle("Include audio with the transcript", isOn: $choice.attachAudio)
+                    }
+                    if !note.notes.trimmed.isEmpty { Toggle("Include my notes", isOn: $choice.includeNotes) }
+                }
+            }
+            Divider()
+            if cloud {
+                VStack(alignment: .leading, spacing: 9) {
+                    Label("Cloud request · " + provider.title, systemImage: "cloud").font(.headline)
+                    if provider == .compatible { Text(endpoint.baseURL).font(.caption).lineLimit(2) }
+                    Text("The provider may retain data and charge for usage. Only share content you have permission to send.")
+                        .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Toggle("Send \(payload) to \(provider.title).", isOn: $confirmed)
+                        .toggleStyle(.checkbox).fixedSize(horizontal: false, vertical: true)
+                }
+            } else {
+                Label(provider == .localCompatible || provider == .ollama
+                      ? "Use only a trusted server that runs your model locally." : "Processed on this Mac.",
+                      systemImage: "lock.shield").foregroundStyle(.secondary)
+            }
+            if needsReplacement {
+                Toggle("Replace this transcript, speaker assignments and summary.", isOn: $replace)
+                    .toggleStyle(.checkbox).fixedSize(horizontal: false, vertical: true)
+            } else if !transcribe && !note.recap.isEmpty {
+                Text("You can restore the previous summary from the meeting menu.")
+                    .foregroundStyle(.secondary).font(.callout)
+            }
+            if !transcribe && note.utterances.isEmpty && choice.mode != .audio && note.notes.trimmed.isEmpty {
+                Text("Add notes, transcribe the audio, or choose a model that supports audio.")
+                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .onChange(of: choice.writer) { _, _ in confirmed = false; choice.attachAudio = false }
+        .onChange(of: choice.includeNotes) { _, _ in confirmed = false }
+        .onChange(of: choice.attachAudio) { _, _ in confirmed = false }
+        .onChange(of: speech) { _, _ in confirmed = false }
+    }
+
+    private func submit() {
+        guard valid else { return }
+        app.sheet = nil
+        if transcribe { app.transcribe(note.id, with: speech ? nil : provider) }
+        else { app.summarize(note.id, choice: choice) }
+    }
+}

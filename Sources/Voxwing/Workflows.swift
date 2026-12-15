@@ -1,0 +1,321 @@
+import AppKit
+import FinchEngine
+import Foundation
+import UniformTypeIdentifiers
+
+struct Answer: Identifiable {
+    let id = UUID()
+    let question: String
+    let response: String
+    let references: [UUID]
+    let author: String
+}
+
+struct AnalysisChoice {
+    var writer: Writer
+    var attachAudio = false
+    var includeNotes = false
+    var template: NoteTemplate
+
+    init(_ preferences: Preferences, for note: Meeting? = nil) {
+        writer = note?.localOnly == true && !preferences.writer.isLocal ? .extracts : preferences.writer
+        template = preferences.template
+    }
+
+    var mode: Disclosure {
+        if writer.supportsAudio && attachAudio { return .audio }
+        return writer.isLocal ? .device : .transcript
+    }
+}
+
+extension Workspace {
+    func refreshModels() async {
+        let locale = preferences.speech
+        async let languages = LocalSpeech.locales()
+        async let status = LocalSpeech.status(for: locale)
+        var available: Set<VoiceModel> = []
+        for model in VoiceModel.allCases where await voices.isInstalled(model) { available.insert(model) }
+        installed = available
+        localeList = await languages
+        let actual = await status
+        if preferences.locale == locale.locale { speechStatus = actual }
+    }
+
+    /// The only model installation entry point, reached from a confirmed Settings action.
+    func install(_ model: VoiceModel?) {
+        guard !demo, installing == nil else { return }
+        let speech = preferences.speech
+        installing = model?.rawValue ?? speech.locale
+        installProgress = 0
+        installJob = Task { [self] in
+            defer { installing = nil; installJob = nil }
+            do {
+                if let model {
+                    try await voices.install(model) { [weak self] value in
+                        Task { @MainActor in
+                            if self?.installing == model.rawValue { self?.installProgress = value }
+                        }
+                    }
+                } else { try await LocalSpeech.install(speech) }
+                await refreshModels()
+                notify("Available for use on this Mac.")
+            } catch {
+                report(error)
+                await refreshModels()
+            }
+        }
+    }
+
+    func importPanel() {
+        activate()
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = false
+        panel.allowedContentTypes = [.audio, .movie, .plainText] + ["vtt", "srt", "md", "opus", "m4a", "webm"].compactMap {
+            UTType(filenameExtension: $0)
+        }
+        panel.prompt = "Import"
+        panel.begin { [weak self] response in
+            if response == .OK { self?.importURLs(panel.urls) }
+        }
+    }
+
+    func importURLs(_ urls: [URL]) {
+        guard hasBooted, !urls.isEmpty, let vault else { return }
+        for source in urls where source.isFileURL {
+            let ext = source.pathExtension.lowercased()
+            let title = source.deletingPathExtension().lastPathComponent
+            if ["vtt", "srt", "txt", "md", "text"].contains(ext) {
+                do {
+                    let stat = try source.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
+                    guard stat.isRegularFile == true, (stat.fileSize ?? 0) <= 16_000_000 else { throw TextImport.Failure.tooLarge }
+                    try importText(String(contentsOf: source, encoding: .utf8), title: title, type: ext)
+                } catch { report(error) }
+                continue
+            }
+            var note = Meeting(title: title, origin: .imported, appName: ext.uppercased())
+            note.state = .interrupted
+            guard insert(note) else { continue }
+            let id = note.id
+            show(id)
+            run(id, "Importing audio") { [self] in
+                let url = vault.audio(.imported, for: id)
+                do {
+                    let length = try await AudioFiles.normalize(source, to: url)
+                    change(id) {
+                        $0.tracks = [.imported]
+                        $0.duration = length
+                        $0.state = .ready
+                    }
+                } catch {
+                    if meeting(id)?.notes.isEmpty == true {
+                        try? vault.erase(id)
+                        try? index?.delete(id)
+                        meetings.removeAll { $0.id == id }
+                        if selectedID == id { destination = .library }
+                    }
+                    throw error
+                }
+                try Task.checkCancellation()
+                try await finishLocally(id, cues: [])
+            }
+        }
+    }
+
+    func importText(_ content: String, title: String, type: String = "txt") throws {
+        var note = try TextImport.parse(content, title: title.nonEmpty ?? "Pasted transcript", extension: type)
+        note.recap = LocalExtract.recap(for: note)
+        guard insert(note) else { return }
+        show(note.id)
+        if preferences.automaticallySummarize, preferences.writer.isLocal, preferences.writer != .extracts {
+            summarize(note.id, choice: AnalysisChoice(preferences, for: note))
+        }
+    }
+
+    func run(_ id: UUID, _ label: String, operation: @escaping @MainActor () async throws -> Void) {
+        guard jobs[id] == nil else { notify("This meeting already has a task running."); return }
+        let jobID = UUID()
+        jobIDs[id] = jobID
+        busy[id] = label
+        jobs[id] = Task {
+            defer {
+                if jobIDs[id] == jobID {
+                    busy[id] = nil
+                    jobs[id] = nil
+                    jobIDs[id] = nil
+                }
+            }
+            do { try await operation() }
+            catch {
+                if !Task.isCancelled {
+                    if meeting(id) != nil { change(id) { $0.warn(error.localizedDescription) } }
+                    report(error)
+                }
+            }
+        }
+    }
+
+    func cancel(_ id: UUID) {
+        guard let job = jobs[id] else { return }
+        busy[id] = "Cancelling…"
+        job.cancel()
+    }
+
+    func progress(_ id: UUID) -> NotebookIntelligence.Progress {
+        let token = jobIDs[id]
+        return { [weak self] status in
+            await MainActor.run {
+                guard let self, self.jobIDs[id] == token, self.jobs[id]?.isCancelled == false else { return }
+                self.busy[id] = status
+            }
+        }
+    }
+
+    func transcribe(_ id: UUID, with writer: Writer? = nil) {
+        guard let note = meeting(id), let vault else { return }
+        let snapshot = preferences
+        run(id, "Preparing transcript") { [self] in
+            let draft: TranscriptDraft
+            if let writer {
+                var options = snapshot
+                options.writer = writer
+                guard let configuration = try options.configuration() else { return }
+                draft = try await NotebookIntelligence(config: configuration).transcribe(
+                    note, vault: vault, clipSize: Double(options.audioClipSeconds), progress: progress(id))
+            } else {
+                draft = try await localDraft(note, preferences: snapshot, cues: [])
+            }
+            try Task.checkCancellation()
+            guard let current = meeting(id), current.utterances == note.utterances, current.speakers == note.speakers
+            else { throw WorkflowError.edited }
+            updateTranscript(id, draft)
+            if let updated = meeting(id) {
+                change(id) { $0.replaceRecap(LocalExtract.recap(for: updated)) }
+            }
+            notify("Transcript updated")
+            try cleanupAfterSuccess(id)
+        }
+    }
+
+    func localDraft(_ note: Meeting, preferences options: Preferences, cues: [SpeakerCue]) async throws -> TranscriptDraft {
+        guard let vault else { throw WorkflowError.unavailable }
+        return try await FileTranscriber(voices: voices).process(
+            note, vault: vault, engine: options.parakeet ? .parakeet : .apple,
+            settings: options.speech, separateSpeakers: options.speakerSeparation,
+            profiles: options.matchVoices ? knownVoices : [], cues: cues, removeEcho: options.removeEcho, progress: progress(note.id))
+    }
+
+    func updateTranscript(_ id: UUID, _ draft: TranscriptDraft) {
+        vectors[id] = draft.enrollmentVectors
+        change(id) { note in
+            note = draft.applying(to: note)
+            note.state = .ready
+        }
+    }
+
+    /// A completed call can trigger local work. Remote analysis always requires
+    /// a fresh, explicit choice of provider and payload.
+    func finishLocally(_ id: UUID, cues: [SpeakerCue]) async throws {
+        guard let note = meeting(id) else { return }
+        let options = preferences
+        let canTranscribe = options.parakeet ? installed.contains(.parakeet) : speechStatus == .installed
+        if canTranscribe, !note.tracks.isEmpty {
+            do {
+                let draft = try await localDraft(note, preferences: options, cues: cues)
+                try Task.checkCancellation()
+                if let current = meeting(id), current.utterances == note.utterances, current.speakers == note.speakers {
+                    updateTranscript(id, draft)
+                }
+            } catch {
+                try Task.checkCancellation()
+                change(id) { $0.warn(error.localizedDescription) }
+            }
+        } else if note.utterances.isEmpty && !note.tracks.isEmpty {
+            change(id) { $0.warn("Audio saved. Choose Transcribe to use an audio model, or enable speech in Settings.") }
+        }
+        guard let result = meeting(id), !result.utterances.isEmpty else { return }
+        if options.automaticallySummarize, result.recap.isEmpty {
+            change(id) { $0.recap = LocalExtract.recap(for: result) }
+            if options.writer.isLocal, options.writer != .extracts {
+                try await generateRecap(id, choice: AnalysisChoice(options, for: result), preferences: options)
+            }
+        }
+        try cleanupAfterSuccess(id)
+    }
+
+    func cleanupAfterSuccess(_ id: UUID) throws {
+        guard preferences.lifetime == .onTranscript, let note = meeting(id),
+              !note.utterances.isEmpty, !note.tracks.isEmpty, note.state == .ready,
+              note.warnings.isEmpty, persist(id) else { return }
+        try eraseAudio(id)
+    }
+
+    func summarize(_ id: UUID, choice: AnalysisChoice) {
+        let options = preferences
+        run(id, "Writing recap") { [self] in
+            try await generateRecap(id, choice: choice, preferences: options)
+            notify("Recap saved")
+        }
+    }
+
+    func generateRecap(_ id: UUID, choice: AnalysisChoice, preferences settings: Preferences) async throws {
+        guard let note = meeting(id), let vault else { return }
+        var config = settings
+        config.writer = choice.writer
+        let summary: Recap
+        if let model = try config.configuration() {
+            let options = RecapOptions(mode: choice.mode, template: choice.template, custom: config.instructions,
+                                       language: config.language, includeNotes: choice.includeNotes,
+                                       clipSize: Double(config.audioClipSeconds))
+            let files = choice.mode == .audio ? note.tracks.map { vault.audio($0, for: id) } : []
+            summary = try await NotebookIntelligence(config: model).summarize(
+                note, options: options, audio: files, progress: progress(id))
+        } else {
+            summary = LocalExtract.recap(for: note)
+        }
+        try Task.checkCancellation()
+        guard let current = meeting(id), current.recap == note.recap, current.speakers == note.speakers,
+              current.utterances == note.utterances, !choice.includeNotes || current.notes == note.notes
+        else { throw WorkflowError.edited }
+        guard !summary.isEmpty else { throw IntelligenceFailure.noContent }
+        change(id) { $0.replaceRecap(summary) }
+    }
+
+    func ask(_ prompt: String, id: UUID, about records: [Meeting], with writer: Writer, notes: Bool) {
+        let settings = preferences
+        guard let question = prompt.nonEmpty, !records.isEmpty else { return }
+        run(id, "Looking through your meetings") { [self] in
+            var config = settings
+            config.writer = writer
+            let response: String
+            if let model = try config.configuration() {
+                let engine = NotebookIntelligence(config: model)
+                response = try await engine.ask(question, about: records, mode: writer.isLocal ? .device : .transcript,
+                                                includeNotes: notes, progress: progress(id))
+            } else {
+                let matches = LocalExtract.relatedLines(question: question, in: records)
+                response = matches.compactMap { meetingID, line -> String? in
+                    guard let n = records.firstIndex(where: { $0.id == meetingID }) else { return nil }
+                    return "[M\(n + 1) \(ClockText.time(line.start))] \(records[n].label(line.speaker)): \(line.text)"
+                }.joined(separator: "\n\n").nonEmpty ?? "No matching transcript passages. Try a name or a phrase from the call."
+            }
+            try Task.checkCancellation()
+            guard records.allSatisfy({ candidate in
+                guard let current = meeting(candidate.id) else { return false }
+                return writer.isLocal || !current.localOnly
+            }) else { throw WorkflowError.edited }
+            let answer = Answer(question: question, response: response, references: records.map(\.id), author: writer.title)
+            answers[id, default: []].append(answer)
+        }
+    }
+
+    enum WorkflowError: LocalizedError {
+        case edited, unavailable
+        var errorDescription: String? {
+            switch self {
+            case .edited: "This meeting changed while processing. Your edits have been preserved. Run the operation again."
+            case .unavailable: "Unlock your notebook first."
+            }
+        }
+    }
+}
