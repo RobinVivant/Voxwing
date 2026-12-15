@@ -1,0 +1,256 @@
+import Foundation
+
+public enum MeetingOrigin: String, Codable, Sendable {
+    case call, room, imported, note, sample
+}
+
+public enum MeetingState: String, Codable, Sendable {
+    case recording, interrupted, ready
+}
+
+public enum AudioTrack: String, Codable, CaseIterable, Sendable {
+    case microphone, system, imported
+    public var filename: String { rawValue + ".caf" }
+}
+
+public struct Speaker: Identifiable, Codable, Equatable, Sendable {
+    public let id: String
+    public var name: String
+    public var suggestedName: String?
+    public var suggestionReason: String?
+    public var color: Int
+    public var isMe: Bool
+
+    public var label: String {
+        if !name.isEmpty { return name }
+        return isMe ? "You" : "Speaker \(color + 1)"
+    }
+    public var needsName: Bool { name.isEmpty && !isMe }
+    public var token: String { "[[\(id)]]" }
+
+    public init(id: String, name: String, color: Int, isMe: Bool = false) {
+        self.id = id
+        self.name = name
+        self.color = color
+        self.isMe = isMe
+    }
+}
+
+public struct Utterance: Identifiable, Codable, Equatable, Sendable {
+    public let id: UUID
+    public var speaker: String
+    public var start: Double
+    public var end: Double
+    public var text: String
+    public var track: AudioTrack
+    public var overlap: Bool
+    public var edited: Bool
+
+    public init(id: UUID = UUID(), speaker: String, start: Double, end: Double, text: String,
+                track: AudioTrack, overlap: Bool = false, edited: Bool = false) {
+        self.id = id
+        self.speaker = speaker
+        self.start = start.isFinite ? max(0, start) : 0
+        self.end = max(self.start, end.isFinite ? end : 0)
+        self.text = text
+        self.track = track
+        self.overlap = overlap
+        self.edited = edited
+    }
+}
+
+public struct Bookmark: Identifiable, Codable, Equatable, Sendable {
+    public let id: UUID
+    public var time: Double
+    public var text: String
+
+    public init(time: Double, text: String) {
+        self.id = UUID()
+        self.time = max(0, time)
+        self.text = text
+    }
+}
+
+public enum ItemKind: String, CaseIterable, Codable, Identifiable, Sendable {
+    case decision, action, question, topic, risk
+    public var id: String { rawValue }
+    public var title: String {
+        switch self {
+        case .decision: "Decisions"
+        case .action: "Next steps"
+        case .question: "Open questions"
+        case .topic: "Highlights"
+        case .risk: "Risks"
+        }
+    }
+}
+
+public struct RecapItem: Identifiable, Codable, Equatable, Sendable {
+    public let id: UUID
+    public var kind: ItemKind
+    public var body: String
+    public var owner: String?
+    public var citation: UUID?
+    public var due: String
+    public var done: Bool
+
+    public init(kind: ItemKind, body: String, owner: String? = nil, citation: UUID? = nil,
+                due: String = "", done: Bool = false) {
+        self.id = UUID()
+        self.kind = kind
+        self.body = body
+        self.owner = owner
+        self.citation = citation
+        self.due = due
+        self.done = done
+    }
+}
+
+public struct Recap: Codable, Equatable, Sendable {
+    public var overview: String
+    public var items: [RecapItem]
+    public var generatedBy: String
+    public var createdAt: Date
+    public var isEmpty: Bool { overview.isEmpty && items.isEmpty }
+
+    public init(overview: String = "", items: [RecapItem] = [], generatedBy: String = "") {
+        self.overview = overview
+        self.items = items
+        self.generatedBy = generatedBy
+        createdAt = Date()
+    }
+}
+
+public struct Meeting: Identifiable, Codable, Equatable, Sendable {
+    public let id: UUID
+    public var title: String
+    public var startedAt: Date
+    public var origin: MeetingOrigin
+    public var appName: String
+    public var calendarTitle: String?
+    public var invitees: [String] = []
+    public var duration: Double = 0
+    public var state: MeetingState = .ready
+    public var tracks: [AudioTrack] = []
+    public var speakers: [Speaker] = []
+    public var utterances: [Utterance] = []
+    public var bookmarks: [Bookmark] = []
+    public var notes = ""
+    public var recap = Recap()
+    public var previousRecap: Recap?
+    public var tags: [String] = []
+    public var pinned = false
+    public var archived = false
+    public var warnings: [String] = []
+    public var localOnly = false
+    public var shareWithAgents = false
+    public var agentReadable: Bool { shareWithAgents && !localOnly && state == .ready }
+    public var openActions: [RecapItem] { recap.items.filter { $0.kind == .action && !$0.done } }
+
+    public init(id: UUID = UUID(), title: String, origin: MeetingOrigin, appName: String = "", startedAt: Date = Date()) {
+        self.id = id
+        self.title = title
+        self.origin = origin
+        self.appName = appName
+        self.startedAt = startedAt
+    }
+
+    public func speaker(_ id: String) -> Speaker? { speakers.first { $0.id == id } }
+    public func label(_ id: String) -> String { speaker(id)?.label ?? "Unknown" }
+    public func citation(_ item: RecapItem) -> Utterance? { utterances.first { $0.id == item.citation } }
+
+    /// Keep a stable token per voice so corrections never rewrite unrelated text.
+    @discardableResult
+    public mutating func addSpeaker(name: String = "", isMe: Bool = false) -> String {
+        let n = (speakers.map(\.color).max() ?? -1) + 1
+        let id = "p\(n + 1)"
+        speakers.append(Speaker(id: id, name: name.trimmed, color: n, isMe: isMe))
+        return id
+    }
+
+    public mutating func rename(_ id: String, to name: String) {
+        guard let i = speakers.firstIndex(where: { $0.id == id }) else { return }
+        speakers[i].name = String(name.trimmed.prefix(120))
+        speakers[i].suggestedName = nil
+        speakers[i].suggestionReason = nil
+    }
+
+    public mutating func mergeSpeaker(_ source: String, into destination: String) {
+        guard source != destination, let old = speaker(source), let new = speaker(destination) else { return }
+        func replace(_ recap: inout Recap) {
+            recap.overview = recap.overview.replacingOccurrences(of: old.token, with: new.token)
+            for index in recap.items.indices {
+                if recap.items[index].owner == source { recap.items[index].owner = destination }
+                recap.items[index].body = recap.items[index].body.replacingOccurrences(of: old.token, with: new.token)
+            }
+        }
+        replace(&recap)
+        if previousRecap != nil { replace(&previousRecap!) }
+        for index in utterances.indices where utterances[index].speaker == source {
+            utterances[index].speaker = destination
+        }
+        speakers.removeAll { $0.id == source }
+    }
+
+    public mutating func reassign(_ lineID: UUID, to destination: String) {
+        guard speaker(destination) != nil, let i = utterances.firstIndex(where: { $0.id == lineID }) else { return }
+        let source = utterances[i].speaker
+        utterances[i].speaker = destination
+        utterances[i].edited = true
+        for index in recap.items.indices where recap.items[index].citation == lineID && recap.items[index].owner == source {
+            recap.items[index].owner = destination
+        }
+    }
+
+    public func render(_ text: String) -> String {
+        text.replacing(/\[\[(p[0-9]+)\]\]/) { label(String($0.output.1)) }
+    }
+
+    public mutating func replaceRecap(_ newValue: Recap) {
+        if !recap.isEmpty { previousRecap = recap }
+        recap = newValue
+    }
+
+    public mutating func restoreRecap() {
+        guard let old = previousRecap else { return }
+        previousRecap = recap
+        recap = old
+    }
+
+    public mutating func warn(_ warning: String) {
+        if !warning.isEmpty && !warnings.contains(warning) && warnings.count < 30 { warnings.append(warning) }
+    }
+}
+
+public struct KnownVoice: Identifiable, Codable, Equatable, Sendable {
+    public let id: UUID
+    public var name: String
+    public var vector: [Float]
+    public let enrolled: Date
+
+    public init(id: UUID = UUID(), name: String, vector: [Float]) {
+        self.id = id
+        self.name = name
+        self.vector = vector
+        enrolled = Date()
+    }
+}
+
+extension String {
+    public var trimmed: String { trimmingCharacters(in: .whitespacesAndNewlines) }
+    public var nonEmpty: String? { trimmed.isEmpty ? nil : trimmed }
+}
+
+public enum ClockText {
+    public static func time(_ seconds: Double) -> String {
+        let total = Int(seconds.isFinite ? min(max(seconds, 0), 1e9) : 0)
+        if total >= 3600 { return String(format: "%d:%02d:%02d", total / 3600, total / 60 % 60, total % 60) }
+        return String(format: "%02d:%02d", total / 60, total % 60)
+    }
+
+    static func subtitle(_ seconds: Double, web: Bool) -> String {
+        let millis = Int(((seconds.isFinite ? min(max(seconds, 0), 1e9) : 0) * 1000).rounded())
+        return String(format: "%02d:%02d:%02d%@%03d", millis / 3_600_000, millis / 60_000 % 60,
+                      millis / 1000 % 60, web ? "." : ",", millis % 1000)
+    }
+}

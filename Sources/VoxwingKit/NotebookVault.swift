@@ -1,0 +1,99 @@
+import CryptoKit
+import Foundation
+
+public struct LibraryRead: Sendable {
+    public var meetings: [Meeting] = []
+    public var unreadable: [UUID] = []
+}
+
+/// One authenticated document per meeting. The UUID is authenticated separately
+/// so a valid file cannot be silently transplanted into another recording.
+public struct NotebookVault: Sendable {
+    public let root: URL
+    private let key: SymmetricKey
+    private var records: URL { root.appending(path: "Meetings", directoryHint: .isDirectory) }
+    private var voicesFile: URL { root.appending(path: "Voices.v1") }
+
+    public init(directory: URL, key: SymmetricKey) throws {
+        self.root = directory
+        self.key = key
+        try Self.makePrivate(directory)
+        try Self.makePrivate(records)
+    }
+
+    public static func makePrivate(_ url: URL) throws {
+        let fm = FileManager.default
+        try fm.createDirectory(at: url, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let attrs = try fm.attributesOfItem(atPath: url.path)
+        guard attrs[.type] as? FileAttributeType == .typeDirectory else { throw CocoaError(.fileWriteInvalidFileName) }
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
+    }
+
+    public func directory(for id: UUID) -> URL { records.appending(path: id.uuidString, directoryHint: .isDirectory) }
+    public func document(_ id: UUID) -> URL { directory(for: id).appending(path: "Note.v1") }
+    public func audio(_ track: AudioTrack, for id: UUID) -> URL { directory(for: id).appending(path: track.filename) }
+
+    public func save(_ meeting: Meeting) throws {
+        try Self.makePrivate(directory(for: meeting.id))
+        try seal(meeting, at: document(meeting.id), context: "note1/" + meeting.id.uuidString)
+    }
+
+    public func load() throws -> LibraryRead {
+        let fm = FileManager.default
+        let directories = try fm.contentsOfDirectory(at: records, includingPropertiesForKeys: [.isSymbolicLinkKey])
+        var result = LibraryRead()
+        for folder in directories {
+            guard let id = UUID(uuidString: folder.lastPathComponent) else { continue }
+            do {
+                guard try folder.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true
+                else { throw CocoaError(.fileReadNoPermission) }
+                var meeting: Meeting = try open(document(id), context: "note1/" + id.uuidString)
+                guard meeting.id == id else { throw CocoaError(.fileReadCorruptFile) }
+                if meeting.state == .recording {
+                    meeting.state = .interrupted
+                    meeting.warn("Recording stopped unexpectedly. The available tracks and saved notes were recovered.")
+                }
+                meeting.tracks = AudioTrack.allCases.filter { fm.fileExists(atPath: audio($0, for: id).path) }
+                result.meetings.append(meeting)
+            } catch {
+                result.unreadable.append(id)
+            }
+        }
+        result.meetings.sort { $0.startedAt > $1.startedAt }
+        return result
+    }
+
+    public func removeAudio(_ id: UUID) throws {
+        for track in AudioTrack.allCases {
+            let url = audio(track, for: id)
+            if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+        }
+    }
+
+    public func erase(_ id: UUID) throws {
+        try FileManager.default.removeItem(at: directory(for: id))
+    }
+
+    public func loadVoices() throws -> [KnownVoice] {
+        guard FileManager.default.fileExists(atPath: voicesFile.path) else { return [] }
+        return try open(voicesFile, context: "voices1")
+    }
+
+    public func saveVoices(_ voices: [KnownVoice]) throws {
+        try seal(voices, at: voicesFile, context: "voices1")
+    }
+
+    private func seal<T: Encodable>(_ value: T, at url: URL, context: String) throws {
+        let data = try JSONEncoder().encode(value)
+        let box = try AES.GCM.seal(data, using: key, authenticating: Data(context.utf8))
+        guard let combined = box.combined else { throw CocoaError(.fileWriteUnknown) }
+        try combined.write(to: url, options: [.atomic])
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+    }
+
+    private func open<T: Decodable>(_ url: URL, context: String) throws -> T {
+        let box = try AES.GCM.SealedBox(combined: Data(contentsOf: url))
+        let data = try AES.GCM.open(box, using: key, authenticating: Data(context.utf8))
+        return try JSONDecoder().decode(T.self, from: data)
+    }
+}
