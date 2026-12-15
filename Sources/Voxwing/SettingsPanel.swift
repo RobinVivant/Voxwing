@@ -70,7 +70,8 @@ private struct GeneralSettings: View {
             Picker("Appearance", selection: $app.preferences.theme) {
                 ForEach(DisplayTheme.allCases) { Text($0.rawValue).tag($0) }
             }
-            Toggle("Open at login", isOn: Binding(get: { launch }, set: changeLaunch)).disabled(app.demo)
+            // Swift 6.3 crashes generating the isolated setter for a direct method reference.
+            Toggle("Open at login", isOn: Binding(get: { launch }, set: { changeLaunch($0) })).disabled(app.demo)
             if approval {
                 Button("Review Login Items…") { SMAppService.openSystemSettingsLoginItems() }
             }
