@@ -71,9 +71,9 @@ extension Workspace {
         live.followsCall = followCall
         session = live
         player.close()
-        if let application { detector.dismiss(application.bundleID) }
+        if let application, followCall { detector.follow(application) }
         panels.dismissPrompt()
-        let speech = preferences.liveCaptions ? preferences.speech : nil
+        let speech = preferences.liveCaptions && speechStatus == .installed ? preferences.speech : nil
         show(id, tab: .transcript)
         live.listener = Task { [weak self, weak live, recorder = live.recorder] in
             for await event in recorder.events {
@@ -156,6 +156,7 @@ extension Workspace {
 
     func stopRecording(analyze: Bool = true) {
         guard let live = session, live.ending == nil else { return }
+        let wasStarting = live.phase == .starting
         live.phase = .stopping
         panels.hideControls()
         live.ending = Task {
@@ -167,11 +168,19 @@ extension Workspace {
                 guard let source = AudioSource(rawValue: track.rawValue) else { return false }
                 return result.files[source] != nil
             }
+            if wasStarting && files.isEmpty, let placeholder = meeting(id), placeholder.notes.isEmpty,
+               placeholder.bookmarks.isEmpty, placeholder.utterances.isEmpty, placeholder.tags.isEmpty,
+               !placeholder.pinned, placeholder.recap.isEmpty, placeholder.warnings.isEmpty,
+               let vault, !AudioTrack.allCases.contains(where: { FileManager.default.fileExists(atPath: vault.audio($0, for: id).path) }) {
+                session = nil
+                destroy(.note(id))
+                return
+            }
             change(id) { note in
                 note.duration = max(result.duration, live.elapsed)
                 note.tracks = files
                 for warning in result.warnings { note.warn(warning) }
-                note.state = analyze ? .ready : .interrupted
+                note.state = analyze && !files.isEmpty ? .ready : .interrupted
                 if !analyze { note.warn("Your recording is saved. Transcribe it to finish processing.") }
             }
             session = nil
@@ -185,7 +194,7 @@ extension Workspace {
     }
 
     func prepareForSleep() {
-        screenLocked = true
+        server.disconnectClients()
         panels.dismissPrompt()
         if session != nil { stopRecording() }
         player.pause()

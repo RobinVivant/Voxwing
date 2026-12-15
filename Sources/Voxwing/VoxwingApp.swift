@@ -81,8 +81,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         distributed.addObserver(self, selector: #selector(unlocked), name: .init("com.apple.screenIsUnlocked"), object: nil)
     }
 
-    @objc private func locked(_ event: Notification) { owner?.prepareForSleep() }
-    @objc private func unlocked(_ event: Notification) { owner?.screenLocked = false }
+    @objc private func locked(_ event: Notification) {
+        owner?.sessionGate.receive(event.name)
+        owner?.prepareForSleep()
+    }
+    @objc private func unlocked(_ event: Notification) { owner?.sessionGate.receive(event.name) }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 

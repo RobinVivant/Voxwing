@@ -38,6 +38,10 @@ struct LocalModelTests {
             baseURL: "http://localhost:1234/v1", apiKey: "fixture"
         )
         let client = ModelClient(configuration: config) { request in
+            if request.httpMethod == "GET" {
+                #expect(request.url?.absoluteString == "http://127.0.0.1:1234/v1/models")
+                return (Data(#"{"data":[{"id":"custom.id"}]}"#.utf8), 200)
+            }
             #expect(request.url?.absoluteString == "http://127.0.0.1:1234/v1/responses")
             #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer fixture")
             let body = try request.bodyObject()
@@ -45,6 +49,28 @@ struct LocalModelTests {
             return (Data(#"{"output_text":"answer"}"#.utf8), 200)
         }
         #expect(try await client.generate(instructions: "", input: "sensitive") == "answer")
+    }
+
+    @Test func localCompatibleChecksRemoteAliasesBeforePrivateInput() async throws {
+        let config = ModelConfiguration(provider: .localCompatible, model: "custom.id", baseURL: "http://localhost:1234/v1")
+        let client = ModelClient(configuration: config) { request in
+            #expect(request.httpMethod == "GET")
+            #expect(request.httpBody == nil)
+            return (Data(#"{"data":[{"id":"custom.id","remote_host":"https://cloud.example"}]}"#.utf8), 200)
+        }
+        await #expect(throws: ModelError.localModelUnavailable) {
+            try await client.generate(instructions: "", input: "synthetic note")
+        }
+    }
+
+    @Test func directServerWithoutDiscoveryCanUseManualIDs() async throws {
+        let config = ModelConfiguration(provider: .localCompatible, model: "custom.id", baseURL: "http://localhost:1234/v1")
+        let client = ModelClient(configuration: config) { request in
+            if request.httpMethod == "GET" { return (Data(), 404) }
+            #expect(request.url?.absoluteString == "http://127.0.0.1:1234/v1/chat/completions")
+            return (Data(#"{"choices":[{"message":{"content":"ok"}}]}"#.utf8), 200)
+        }
+        #expect(try await client.generate(instructions: "", input: "synthetic") == "ok")
     }
 
     @Test func ollamaDiscoversInstalledCompletionsAndPinsLocalOnEveryTurn() async throws {

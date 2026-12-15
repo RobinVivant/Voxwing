@@ -83,6 +83,18 @@ struct AgentBridgeTests {
         }
     }
 
+    @Test func searchAndProjectionExcludeAppTagsAndBookmarks() throws {
+        var meeting = fixture()
+        meeting.tags = ["exclusivecategory"]
+        meeting.appName = "privatesource"
+        meeting.bookmarks = [.init(time: 1, text: "hiddenbookmark")]
+        for token in ["exclusivecategory", "privatesource", "hiddenbookmark"] {
+            let result = try text(AgentQuery(.search, query: token), [meeting])
+            #expect(!result.contains(meeting.title))
+            #expect(try !text(AgentQuery(.get, id: meeting.id), [meeting]).contains(token))
+        }
+    }
+
     private var directory: URL {
         URL(filePath: "/tmp/vw-agent-\(UUID().uuidString)", directoryHint: .isDirectory)
     }

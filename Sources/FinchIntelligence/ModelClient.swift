@@ -57,7 +57,7 @@ public struct ModelDescriptor: Sendable, Identifiable, Hashable {
 
 /// Safe to display. Never forward provider payloads, subprocess output, local paths or keys.
 public enum ModelError: Error, LocalizedError, Equatable {
-    case appleUnavailable, appleFailed, codexUnavailable, codexIsolation, codexLogin, codexFailed, codexModel
+    case appleUnavailable, appleFailed, codexUnavailable, codexSignature, codexIsolation, codexLogin, codexFailed, codexModel
     case missingModel, invalidKey, invalidEndpoint, audioUnsupported, invalidAudio, audioTooLarge
     case invalidLocalEndpoint, localModelUnavailable, localServerUnavailable, ollamaAudio
     case network, http(Int), timedOut, invalidResponse, incomplete, refused, noText, contextExceeded
@@ -67,6 +67,7 @@ public enum ModelError: Error, LocalizedError, Equatable {
         case .appleUnavailable: "Apple Intelligence is unavailable. Check its settings and model download."
         case .appleFailed: "Apple Intelligence could not complete this request."
         case .codexUnavailable: "Install the Codex CLI or choose its executable in Settings."
+        case .codexSignature: "Choose an official Codex executable signed by OpenAI."
         case .codexIsolation: "Codex could not start an isolated session. Update the CLI or choose another provider."
         case .codexLogin: "Sign in to the Codex CLI with ChatGPT, then try again."
         case .codexModel: "The signed-in Codex CLI did not list this model. Refresh the model list and choose a model."

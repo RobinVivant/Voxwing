@@ -61,6 +61,40 @@ struct DetectionTests {
         #expect(permissive.update(apps, excluding: [zoom.id], now: epoch) == [.started(audioEditor)])
     }
 
+    @Test func aManualRecordingBeforeDebounceStillReceivesAnEnd() {
+        var detector = CallDetector()
+        #expect(detector.update([zoom], now: epoch).isEmpty)
+        detector.dismiss(zoom.id)
+        #expect(detector.update([zoom], now: epoch.addingTimeInterval(4)).isEmpty)
+        #expect(detector.update([], now: epoch.addingTimeInterval(5)).isEmpty)
+        #expect(detector.update([], now: epoch.addingTimeInterval(20)) == [.ended(zoom)])
+    }
+
+    @Test func appSelectionOutlivesExclusionsButNeverBypassesActivity() {
+        var detector = CallDetector()
+        let other = AudioApplication(bundleID: "com.example.chat", name: "Chat", hasInput: true, hasOutput: true)
+        let idle = AudioApplication(bundleID: other.id, name: other.name, hasInput: false, hasOutput: true)
+        detector.follow(other, now: epoch)
+        #expect(detector.update([other], excluding: [other.id], now: epoch.addingTimeInterval(10)).isEmpty)
+        #expect(CallDetector.activeCall(other, among: [zoom, idle]) == nil)
+        #expect(detector.update([idle], now: epoch.addingTimeInterval(15)).isEmpty)
+        #expect(detector.update([idle], now: epoch.addingTimeInterval(30)) == [.ended(other)])
+    }
+
+    @Test func deferredOffersPreserveDecisionsAndRequireAnOngoingCall() {
+        var detector = CallDetector()
+        #expect(detector.update([zoom], canOffer: false, now: epoch).isEmpty)
+        #expect(detector.update([zoom], canOffer: false, now: epoch.addingTimeInterval(5)).isEmpty)
+        #expect(detector.update([zoom], now: epoch.addingTimeInterval(6)) == [.started(zoom)])
+        detector.dismiss(zoom.id)
+        detector.includeUnknownApps = true
+        #expect(detector.update([zoom], now: epoch.addingTimeInterval(16)).isEmpty)
+        _ = detector.update([], now: epoch.addingTimeInterval(18))
+        #expect(detector.update([], now: epoch.addingTimeInterval(33)) == [.ended(zoom)])
+        _ = detector.update([zoom], canOffer: false, now: epoch.addingTimeInterval(35))
+        #expect(detector.update([], now: epoch.addingTimeInterval(41)).isEmpty)
+    }
+
     @Test func aSimilarBundleNameAloneDoesNotGrantAccessToAnUnrelatedApp() throws {
         let records = [
             AudioProcess(id: 1, pid: 1, bundleID: "org.example.editor", name: "Editor",

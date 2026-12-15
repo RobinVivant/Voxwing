@@ -34,6 +34,7 @@ enum SecureStore {
             if entries.contains(where: { UUID(uuidString: $0) != nil }) { throw Failure.missing }
         }
         if manager.fileExists(atPath: root.appending(path: "Voices.v1").path) { throw Failure.missing }
+        if manager.fileExists(atPath: root.appending(path: "Settings.v1").path) { throw Failure.missing }
         let key = SymmetricKey(size: .bits256)
         let data = key.withUnsafeBytes { Data($0) }
         try add(id, data: data)

@@ -58,13 +58,17 @@ public final class AgentBridgeServer {
         source?.cancel()
         source = nil
         removeBoundEndpoint()
+        disconnectClients()
+        recent.removeAll()
+    }
+
+    public func disconnectClients() {
         for (fd, task) in clients {
             task.cancel()
             // Interrupt an in-progress read/write. Only the peer task closes
             // this descriptor, so it cannot be reused under a pending syscall.
             shutdown(fd, SHUT_RDWR)
         }
-        recent.removeAll()
     }
 
     private func removeBoundEndpoint() {

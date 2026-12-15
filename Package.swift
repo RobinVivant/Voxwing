@@ -25,6 +25,7 @@ let package = Package(
         .testTarget(name: "FinchIntelligenceTests", dependencies: ["FinchIntelligence"]),
         .testTarget(name: "FinchVoicesTests", dependencies: ["FinchVoices"]),
         .testTarget(name: "VoxwingKitTests", dependencies: ["VoxwingKit"]),
+        .testTarget(name: "VoxwingTests", dependencies: ["Voxwing", "FinchEngine"]),
         .testTarget(name: "FinchEngineTests", dependencies: ["FinchEngine", "VoxwingKit", "FinchIntelligence", "FinchAudio", "FinchVoices"]),
     ],
     swiftLanguageModes: [.v6]

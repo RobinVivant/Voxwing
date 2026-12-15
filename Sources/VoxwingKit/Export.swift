@@ -65,6 +65,7 @@ extension Meeting {
             var copy = self
             copy.shareWithAgents = false
             copy.previousRecap = nil
+            copy.previousTranscript = nil
             copy.invitees = []
             copy.calendarTitle = nil
             copy.warnings = []

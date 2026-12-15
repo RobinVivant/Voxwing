@@ -161,10 +161,15 @@ public struct NotebookIntelligence: Sendable {
             pieces.append(try await part(instructions: instructions, input: chunk, audio: nil, meeting: meeting, lines: Set(lines)))
         }
         guard !pieces.isEmpty else { throw IntelligenceFailure.noContent }
-        if pieces.count == 1 { return pieces[0] }
-        try Task.checkCancellation()
-        await progress("Bringing the discussion together")
-        return try await combine(pieces, meeting: meeting, instructions: instructions)
+        var result: Recap
+        if pieces.count == 1 { result = pieces[0] }
+        else {
+            try Task.checkCancellation()
+            await progress("Bringing the discussion together")
+            result = try await combine(pieces, meeting: meeting, instructions: instructions)
+        }
+        result.includesNotes = !noteLines.isEmpty
+        return result
     }
 
     private func part(instructions: String, input: String, audio: URL?, meeting: Meeting, lines: Set<Int>) async throws -> Recap {
@@ -212,7 +217,8 @@ public struct NotebookIntelligence: Sendable {
         let question = String(question.prefix(1_200))
         let lines = meetings.enumerated().flatMap { n, meeting -> [String] in
             let header = "Meeting \(n + 1): \(meeting.title) (\(meeting.startedAt.formatted()))"
-            return [header, meeting.summaryText, includeNotes ? meeting.notes : ""].filter { !$0.isEmpty }
+            let summary = includeNotes || meeting.recap.includesNotes != true ? meeting.summaryText : ""
+            return [header, summary, includeNotes ? meeting.notes : ""].filter { !$0.isEmpty }
                 + meeting.utterances.map { "[M\(n + 1) \(ClockText.time($0.start))] \(meeting.label($0.speaker)): \($0.text)" }
         }
         var chunks = Self.split(lines, maxCharacters: limit - question.count)

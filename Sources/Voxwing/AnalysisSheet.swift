@@ -32,6 +32,7 @@ struct AnalysisSheet: View {
     private var speechReady: Bool { app.preferences.parakeet ? app.installed.contains(.parakeet) : app.speechStatus == .installed }
 
     private var valid: Bool {
+        if app.demo && (transcribe || provider != .extracts) { return false }
         guard !cloud || confirmed, !needsReplacement || replace, !note.localOnly || !cloud else { return false }
         if speech { return speechReady }
         if provider == .apple && !ModelClient.appleAvailable { return false }
@@ -95,6 +96,9 @@ struct AnalysisSheet: View {
                 }
             }
             Divider()
+            if app.demo && (transcribe || provider != .extracts) {
+                Hint("The demo library uses local excerpts only.")
+            }
             if cloud {
                 VStack(alignment: .leading, spacing: 9) {
                     Label("Cloud request · " + provider.title, systemImage: "cloud").font(.headline)
@@ -110,7 +114,7 @@ struct AnalysisSheet: View {
                       systemImage: "lock.shield").foregroundStyle(.secondary)
             }
             if needsReplacement {
-                Toggle("Replace this transcript, speaker assignments and summary.", isOn: $replace)
+                Toggle("Replace the transcript, speakers and summary. Keep one previous version.", isOn: $replace)
                     .toggleStyle(.checkbox).fixedSize(horizontal: false, vertical: true)
             } else if !transcribe && !note.recap.isEmpty {
                 Text("You can restore the previous summary from the meeting menu.")

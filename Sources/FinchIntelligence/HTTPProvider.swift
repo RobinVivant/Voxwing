@@ -10,6 +10,7 @@ struct HTTPProvider {
         if configuration.provider == .ollama {
             return try await generateOllama(instructions: instructions, input: input, audioURL: audioURL)
         }
+        if configuration.provider == .localCompatible { try await rejectAdvertisedRemoteModel() }
         let responses = configuration.api == .responses
         var request = try request(path: responses ? "responses" : "chat/completions")
         request.httpMethod = "POST"
@@ -40,6 +41,25 @@ struct HTTPProvider {
         request.httpBody = try JSONSerialization.data(withJSONObject: body, options: .withoutEscapingSlashes)
         let response = try await perform(request)
         return responses ? try responseText(response) : try chatText(response)
+    }
+
+    /// The catalog can change between discovery and a manual or automatic request.
+    /// A loopback service without a catalog is still an explicit trust decision.
+    private func rejectAdvertisedRemoteModel() async throws {
+        do {
+            let response = try await perform(request(path: "models"))
+            guard let entries = response["data"] as? [[String: Any]] else { throw ModelError.invalidResponse }
+            let id = configuration.model.lowercased()
+            let aliases = Set([id, id + ":latest", id.hasSuffix(":latest") ? String(id.dropLast(7)) : id])
+            for entry in entries {
+                let names = ["id", "model", "name"].compactMap { (entry[$0] as? String)?.lowercased() }
+                if names.contains(where: aliases.contains), Self.isRemote(entry) || names.contains(where: Self.isCloudAlias) {
+                    throw ModelError.localModelUnavailable
+                }
+            }
+        } catch ModelError.http(let status) where [404, 405, 501].contains(status) {
+            return
+        }
     }
 
     func models() async throws -> [ModelDescriptor] {

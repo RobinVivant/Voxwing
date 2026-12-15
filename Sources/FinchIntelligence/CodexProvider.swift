@@ -1,4 +1,5 @@
 import Foundation
+import Security
 
 struct CodexProvider {
     let configuration: ModelConfiguration
@@ -10,7 +11,7 @@ struct CodexProvider {
             "/Applications/Codex.app/Contents/Resources/codex",
             "\(home)/.local/bin/codex", "\(home)/.npm-global/bin/codex", "\(home)/.bun/bin/codex",
         ]
-        return candidates.lazy.compactMap(resolve).first
+        return candidates.lazy.compactMap(resolve).first(where: isOfficialBinary)
     }
 
     func generate(instructions: String, input: String, audio: AudioClip?) async throws -> String {
@@ -34,6 +35,7 @@ struct CodexProvider {
         try Task.checkCancellation()
         let path = configuration.codexPath.isEmpty ? Self.executablePath : Self.resolve(configuration.codexPath)
         guard let path else { throw ModelError.codexUnavailable }
+        guard Self.isOfficialBinary(path) else { throw ModelError.codexSignature }
         return try await CodexProcess().run(executable: path, model: model, operation: operation)
     }
 
@@ -58,5 +60,18 @@ struct CodexProvider {
         guard FileManager.default.isExecutableFile(atPath: path) else { return false }
         return (try? URL(fileURLWithPath: path).resolvingSymlinksInPath()
             .resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
+    }
+
+    /// Only the vendor-signed CLI may use the user's Codex session. Validate
+    /// again immediately before launching even when the path came from Settings.
+    static func isOfficialBinary(_ path: String) -> Bool {
+        var code: SecStaticCode?
+        var rule: SecRequirement?
+        let requirement = #"anchor apple generic and identifier "codex" and certificate leaf[subject.O] = "OpenAI OpCo, LLC""#
+        let url = URL(filePath: path) as CFURL
+        guard SecStaticCodeCreateWithPath(url, [], &code) == errSecSuccess, let code,
+              SecRequirementCreateWithString(requirement as CFString, [], &rule) == errSecSuccess, let rule
+        else { return false }
+        return SecStaticCodeCheckValidity(code, [], rule) == errSecSuccess
     }
 }

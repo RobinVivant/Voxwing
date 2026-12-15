@@ -239,6 +239,11 @@ struct MeetingMenu: View {
                     app.change(note.id) { $0.restoreRecap() }
                 }
             }
+            if note.previousTranscript != nil {
+                Button("Restore Previous Transcript and Summary", systemImage: "clock.arrow.circlepath") {
+                    app.restoreTranscript(note.id)
+                }
+            }
         }.disabled(note.state == .recording || app.busy[note.id] != nil)
         Menu("Copy and Export", systemImage: "square.and.arrow.up") { ExportMenu(app: app, note: note) }
         Divider()

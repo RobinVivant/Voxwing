@@ -20,7 +20,11 @@ enum AgentDataset {
                 var byID: [UUID: Meeting] = [:]
                 for meeting in visible {
                     try Task.checkCancellation()
-                    try index.update(meeting)
+                    var searchable = meeting
+                    searchable.appName = ""
+                    searchable.tags = []
+                    searchable.bookmarks = []
+                    try index.update(searchable)
                     byID[meeting.id] = meeting
                 }
                 matches = try index.search(query).compactMap { byID[$0] }
@@ -61,7 +65,6 @@ enum AgentDataset {
             "durationSeconds": meeting.duration.isFinite ? meeting.duration : 0,
             "transcriptLines": meeting.utterances.count,
             "openFollowUps": meeting.openActions.count,
-            "tags": meeting.tags.prefix(16).map { clipped($0, 100) },
         ]
     }
 

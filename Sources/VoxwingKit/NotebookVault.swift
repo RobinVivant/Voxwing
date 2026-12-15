@@ -83,6 +83,16 @@ public struct NotebookVault: Sendable {
         try seal(voices, at: voicesFile, context: "voices1")
     }
 
+    public func loadSettings<T: Decodable>(_ type: T.Type) throws -> T? {
+        let url = root.appending(path: "Settings.v1")
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        return try open(url, context: "settings1")
+    }
+
+    public func saveSettings<T: Encodable>(_ settings: T) throws {
+        try seal(settings, at: root.appending(path: "Settings.v1"), context: "settings1")
+    }
+
     private func seal<T: Encodable>(_ value: T, at url: URL, context: String) throws {
         let data = try JSONEncoder().encode(value)
         let box = try AES.GCM.seal(data, using: key, authenticating: Data(context.utf8))

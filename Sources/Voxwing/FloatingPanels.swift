@@ -52,10 +52,13 @@ final class FloatingPanels {
         expiry = Task { [weak owner, weak self] in
             try? await Task.sleep(for: .seconds(delay))
             guard !Task.isCancelled, let owner, let self else { return }
+            guard let app, canAutoStart else { self.dismissPrompt(); return }
+            let snapshot = await Task.detached(priority: .userInitiated) { try? AudioDiscovery.applications() }.value
+            guard !Task.isCancelled, self.detectedID == app.id else { return }
             self.dismissPrompt()
-            guard let app, canAutoStart, owner.session == nil, !owner.screenLocked,
-                  owner.preferences.detectMeetings, owner.preferences.autoStart, owner.sheet == nil,
-                  let active = owner.applications.first(where: { $0.id == app.id && $0.hasInput && $0.hasOutput })
+            guard owner.session == nil, !owner.screenLocked, AudioPermissions.microphone == .authorized,
+                  owner.preferences.finishedSetup, owner.preferences.detectMeetings, owner.preferences.autoStart,
+                  owner.sheet == nil, let snapshot, let active = CallDetector.activeCall(app, among: snapshot)
             else { return }
             owner.startRecording(target: .application(active), microphone: true, title: "", event: meeting,
                                  localOnly: false, followCall: true)

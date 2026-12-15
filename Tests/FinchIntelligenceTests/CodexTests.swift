@@ -62,6 +62,8 @@ struct CodexTests {
         #expect(CodexProvider.resolve(link.path) == executable.resolvingSymlinksInPath().path)
         #expect(CodexProvider.resolve("codex") == nil)
         #expect(CodexProvider.resolve(root.path) == nil)
+        #expect(!CodexProvider.isOfficialBinary(executable.path))
+        #expect(!CodexProvider.isOfficialBinary("/usr/bin/true"))
     }
 
     @Test func catalogCollectsAllPagesAndFlagsOnlyAdvertisedAudio() throws {

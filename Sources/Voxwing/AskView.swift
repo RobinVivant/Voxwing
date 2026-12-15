@@ -17,7 +17,7 @@ struct AskView: View {
         app.meetings.filter { $0.state != .recording && (writer.isLocal || !$0.localOnly) }
     }
     private var selection: [Meeting] {
-        if let note { return [note] }
+        if let note { return note.state == .recording ? [] : [note] }
         return available.filter { choices.contains($0.id) }
     }
     private var questions: [String] {
@@ -101,7 +101,8 @@ struct AskView: View {
             .padding(10).padding(.leading, 6)
             .background(.background.secondary, in: .rect(cornerRadius: 18))
             .overlay(RoundedRectangle(cornerRadius: 18).stroke(.quaternary))
-            Text(writer.isLocal ? "Local processing · Answers stay in this session." : "Cloud processing · You’ll confirm before sending. Private meetings are excluded.")
+            Text(note?.state == .recording ? "Questions are available once the recording finishes." :
+                 writer.isLocal ? "Local processing · Answers stay in this session." : "Cloud processing · You’ll confirm before sending. Private meetings are excluded.")
                 .font(.caption).foregroundStyle(.secondary)
         }
         .padding(.horizontal, note == nil ? 32 : 0).padding(.vertical, note == nil ? 26 : 14)
@@ -154,7 +155,7 @@ struct AskView: View {
 
     private var canAsk: Bool {
         !input.trimmed.isEmpty && !selection.isEmpty && input.count <= 1200 && app.busy[id] == nil
-            && (writer.isLocal || note?.localOnly != true)
+            && (writer.isLocal || note?.localOnly != true) && (!app.demo || writer == .extracts)
     }
 
     private func submit() {

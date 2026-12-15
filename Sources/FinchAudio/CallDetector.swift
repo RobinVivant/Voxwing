@@ -18,7 +18,7 @@ public struct CallDetector: Sendable {
     private let startDelay: TimeInterval
     private let endDelay: TimeInterval
     private let additionalApps: Set<String>
-    private let includeUnknownApps: Bool
+    public var includeUnknownApps: Bool
     private var observed: [String: Observation] = [:]
 
     public init(startDelay: TimeInterval = 3, endDelay: TimeInterval = 15,
@@ -31,24 +31,39 @@ public struct CallDetector: Sendable {
 
     /// Prevent a second prompt for this call, including through brief interruptions.
     public mutating func dismiss(_ bundleID: String) {
-        observed[bundleID.lowercased()]?.suppressed = true
+        let key = bundleID.lowercased()
+        observed[key]?.suppressed = true
+        observed[key]?.announced = true
+    }
+
+    /// A user can start recording before debounce completes or choose an
+    /// unrecognized application. Either way, its end must still be observed.
+    public mutating func follow(_ app: AudioApplication, now: Date = Date()) {
+        let key = app.bundleID.lowercased()
+        observed[key] = Observation(application: app, firstSeen: now, announced: true, suppressed: true)
+    }
+
+    public static func activeCall(_ selected: AudioApplication, among apps: [AudioApplication]) -> AudioApplication? {
+        apps.first { $0.id.caseInsensitiveCompare(selected.id) == .orderedSame && $0.hasInput && $0.hasOutput }
     }
 
     public mutating func update(_ applications: [AudioApplication], excluding: Set<String> = [],
-                                now: Date = Date()) -> [CallEvent] {
+                                canOffer: Bool = true, now: Date = Date()) -> [CallEvent] {
         let excluded = Set(excluding.map { $0.lowercased() })
         var active: Set<String> = []
         var events: [CallEvent] = []
         for app in applications {
             let key = app.bundleID.lowercased()
             guard app.hasInput, app.hasOutput, AudioApplication.canAppear(key),
-                  includeUnknownApps || app.isCallApp || additionalApps.contains(key) else { continue }
+                  includeUnknownApps || app.isCallApp || additionalApps.contains(key) || observed[key]?.announced == true
+            else { continue }
             active.insert(key)
             var observation = observed[key] ?? Observation(application: app, firstSeen: now)
             observation.idleSince = nil
             observation.application = app
             if excluded.contains(key) { observation.suppressed = true }
-            if !observation.announced && !observation.suppressed,
+            if canOffer && !observation.announced && !observation.suppressed,
+               !events.contains(where: { if case .started = $0 { return true }; return false }),
                now.timeIntervalSince(observation.firstSeen) >= startDelay {
                 observation.announced = true
                 events.append(.started(app))

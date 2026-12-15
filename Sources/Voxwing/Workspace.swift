@@ -67,8 +67,12 @@ final class Workspace {
     let demo: Bool
     var preferences: Preferences {
         didSet {
-            guard !demo && oldValue != preferences else { return }
-            preferences.save()
+            guard !demo && hasBooted && oldValue != preferences, let vault else { return }
+            do { try preferences.save(to: vault) }
+            catch {
+                if preferences.autoStart { preferences.autoStart = false }
+                notice = Notice(message: "Settings couldn’t be saved to your encrypted library. Check disk space and permissions before quitting.")
+            }
             preferencesChanged(oldValue)
         }
     }
@@ -133,11 +137,14 @@ final class Workspace {
     @ObservationIgnored var server = AgentBridgeServer()
     @ObservationIgnored var openWindow: (() -> Void)?
     @ObservationIgnored var reminderIDs = Set<String>()
-    @ObservationIgnored var screenLocked = false
+    @ObservationIgnored var sessionGate = SessionGate()
+    @ObservationIgnored var dirty = Set<UUID>()
+    @ObservationIgnored var failedRevocations = Set<UUID>()
+    var screenLocked: Bool { sessionGate.blocked }
 
     init(demo: Bool = CommandLine.arguments.contains("--demo")) {
         self.demo = demo
-        var options = demo ? Preferences() : Preferences.read()
+        var options = Preferences()
         if demo {
             options.finishedSetup = true
             options.detectMeetings = false
@@ -176,6 +183,7 @@ final class Workspace {
             let root = demo ? URL.temporaryDirectory.appending(path: "VoxwingDemo-" + UUID().uuidString) : Product.supportDirectory
             let key = try demo ? SymmetricKey(size: .bits256) : SecureStore.libraryKey(root: root)
             let storage = try NotebookVault(directory: root, key: key)
+            if !demo { preferences = try Preferences.read(from: storage) }
             let read = try storage.load()
             vault = storage
             meetings = demo ? Example.library() : read.meetings
@@ -230,14 +238,28 @@ final class Workspace {
     func meeting(_ id: UUID) -> Meeting? { meetings.first { $0.id == id } }
 
     func setPrivacy(_ id: UUID, local: Bool, share: Bool) {
-        guard let note = meeting(id) else { return }
+        guard let index = meetings.firstIndex(where: { $0.id == id }) else { return }
+        let note = meetings[index]
+        let granting = share && !local
+        let revoking = note.shareWithAgents && !granting || local && !note.localOnly
         if local && !note.localOnly {
             cancel(id)
             cancel(libraryChat)
         }
-        change(id) {
-            $0.localOnly = local
-            $0.shareWithAgents = share && !local
+        if revoking { server.disconnectClients() }
+        meetings[index].localOnly = local
+        meetings[index].shareWithAgents = granting
+        if !persist(id) {
+            if revoking {
+                failedRevocations.insert(id)
+                preferences.agentAccess = false
+                server.stop()
+                agentStatus = false
+                notice = Notice(message: "The privacy change is active in memory but couldn’t be saved. Agent access has stopped. Resolve the storage error and save the meeting before quitting.")
+            } else {
+                meetings[index].localOnly = note.localOnly
+                meetings[index].shareWithAgents = note.shareWithAgents
+            }
         }
     }
 
@@ -283,9 +305,11 @@ final class Workspace {
         guard let note = meeting(id), let vault else { return false }
         do {
             try vault.save(note)
+            dirty.remove(id)
+            failedRevocations.remove(id)
             do { try index?.update(note) } catch { index = nil }
             return true
-        } catch { report(error); return false }
+        } catch { dirty.insert(id); report(error); return false }
     }
 
     func newNote() {
@@ -326,6 +350,9 @@ final class Workspace {
                 cancel(libraryChat)
                 if player.meetingID == id { player.close() }
                 try vault.erase(id)
+                if meeting(id)?.shareWithAgents == true { server.disconnectClients() }
+                dirty.remove(id)
+                failedRevocations.remove(id)
                 autosaves.removeValue(forKey: id)?.cancel()
                 try? index?.delete(id)
                 if selectedID == id { destination = .library }
@@ -368,7 +395,8 @@ final class Workspace {
         for note in meetings where note.state == .ready && !note.tracks.isEmpty && busy[note.id] == nil {
             if let days = preferences.lifetime.days {
                 if Date.now.timeIntervalSince(note.startedAt) < Double(days) * 86_400 { continue }
-            } else if preferences.lifetime != .onTranscript || note.utterances.isEmpty || !note.warnings.isEmpty { continue }
+            } else if preferences.lifetime != .onTranscript || note.transcriptComplete != true
+                        || note.utterances.isEmpty || !note.warnings.isEmpty { continue }
             guard persist(note.id) else { continue }
             do { try eraseAudio(note.id) } catch { report(error) }
         }
@@ -406,7 +434,7 @@ final class Workspace {
     func shutdown() {
         installJob?.cancel()
         for job in jobs.values { job.cancel() }
-        for id in Array(autosaves.keys) { persist(id) }
+        for id in dirty.union(autosaves.keys) { persist(id) }
         player.close()
         detectionTask?.cancel()
         shortcuts.stop()

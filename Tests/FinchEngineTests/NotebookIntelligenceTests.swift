@@ -52,4 +52,16 @@ import Testing
         #expect(chunks.allSatisfy { $0.count <= 7 })
         #expect(chunks.joined().replacingOccurrences(of: "\n", with: "") == "abcdefg123456789012345last")
     }
+
+    @Test func excludingNotesAlsoExcludesNotesBasedRecaps() async throws {
+        var meeting = Meeting(title: "Public title", origin: .note)
+        meeting.notes = "Do not send this private paragraph."
+        meeting.recap = LocalExtract.recap(for: meeting)
+        #expect(meeting.recap.overview.contains("private paragraph"))
+        let engine = NotebookIntelligence(config: .init(provider: .openRouter, model: "test")) { _, input, _ in
+            #expect(!input.contains("private paragraph"))
+            return "No information."
+        }
+        _ = try await engine.ask("Which meeting?", about: [meeting], mode: .transcript)
+    }
 }

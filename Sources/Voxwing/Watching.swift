@@ -27,15 +27,15 @@ extension Workspace {
             before.ignoreApps != preferences.ignoreApps || before.autoStart != preferences.autoStart ||
             before.autoDelay != preferences.autoDelay || before.calendarReminder != preferences.calendarReminder {
             panels.dismissPrompt()
-            detector = CallDetector(includeUnknownApps: preferences.includeUnknown)
+            detector.includeUnknownApps = preferences.includeUnknown
         }
     }
 
     func configureAgents() {
-        if preferences.agentAccess && !demo {
+        if preferences.agentAccess && failedRevocations.isEmpty && !demo {
             do {
                 try server.start { [weak self] in
-                    guard let self, self.preferences.agentAccess && !self.screenLocked else { return [] }
+                    guard let self, self.preferences.agentAccess, self.failedRevocations.isEmpty, !self.screenLocked else { return [] }
                     return self.meetings
                 }
             } catch { report(error) }
@@ -75,7 +75,7 @@ extension Workspace {
                     if tick % 3600 == 0 { self.applyRetention() }
                     if self.preferences.detectMeetings && self.preferences.finishedSetup
                         || self.sheet?.id == Presentation.capture.id
-                        || self.session?.app != nil && self.preferences.participantHints {
+                        || self.session?.app != nil && (self.preferences.participantHints || self.session?.followsCall == true) {
                         await self.sampleActivity()
                     }
                     if self.preferences.calendarReminder && self.session == nil && self.preferences.finishedSetup {
@@ -94,16 +94,19 @@ extension Workspace {
             guard !screenLocked, !Task.isCancelled else { return }
             if applications != detected { applications = detected }
             detectionIssue = nil
-            if preferences.detectMeetings && preferences.finishedSetup {
-                for event in detector.update(detected, excluding: preferences.exclusions) {
+            let detecting = preferences.detectMeetings && preferences.finishedSetup
+            if let app = session?.app, detecting, session?.followsCall == false,
+               let active = CallDetector.activeCall(app, among: detected) {
+                session?.followsCall = true
+                detector.follow(active)
+            }
+            if detecting || session?.followsCall == true {
+                let canOffer = detecting && sheet == nil && session == nil && !panels.hasPrompt
+                for event in detector.update(detected, excluding: preferences.exclusions, canOffer: canOffer) {
                     switch event {
                     case .started(let app):
-                        if let live = session {
-                            if live.app?.id == app.id { live.followsCall = true }
-                        } else if sheet == nil {
-                            let meeting = events.first { $0.start <= Date.now.addingTimeInterval(180) && $0.end > .now }
-                            panels.offer(self, app: app, meeting: meeting)
-                        }
+                        let meeting = events.first { $0.start <= Date.now.addingTimeInterval(180) && $0.end > .now }
+                        panels.offer(self, app: app, meeting: meeting)
                     case .ended(let app):
                         if panels.detectedID == app.id { panels.dismissPrompt() }
                         if preferences.stopAfterCall, let live = session, live.app?.id == app.id, live.followsCall {
@@ -117,7 +120,11 @@ extension Workspace {
                live === session, live.phase == .recording, preferences.participantHints {
                 live.cues.append(SpeakerCue(time: live.elapsed, name: name))
             }
-        } catch { detectionIssue = "Audio activity is unavailable. You can still start a recording manually." }
+        } catch {
+            applications = []
+            if panels.detectedID != nil { panels.dismissPrompt() }
+            detectionIssue = "Audio activity is unavailable. You can still start a recording manually."
+        }
     }
 
     private func remindIfNeeded() {

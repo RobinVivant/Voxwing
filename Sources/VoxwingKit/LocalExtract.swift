@@ -35,7 +35,9 @@ public enum LocalExtract {
         if result.isEmpty {
             result = examples.map { RecapItem(kind: .topic, body: String($0.text.prefix(550)), citation: $0.id) }
         }
-        return Recap(overview: overview, items: result, generatedBy: "Local excerpts")
+        var recap = Recap(overview: overview, items: result, generatedBy: "Local excerpts")
+        recap.includesNotes = summary.isEmpty && !overview.isEmpty
+        return recap
     }
 
     public static func relatedLines(question: String, in meetings: [Meeting], limit: Int = 6) -> [(UUID, Utterance)] {

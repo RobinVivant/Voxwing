@@ -233,7 +233,13 @@ struct ProviderSettings: View {
         loading = Task {
             defer { if !Task.isCancelled { loading = nil } }
             do {
-                guard let config = try app.preferences.configuration() else { return }
+                let config: ModelConfiguration
+                if provider == .openRouter {
+                    config = ModelConfiguration(provider: .openRouter)
+                } else {
+                    guard !app.demo, let saved = try app.preferences.configuration() else { return }
+                    config = saved
+                }
                 let list = try await ModelClient(configuration: config).models()
                 try Task.checkCancellation()
                 models = list

@@ -124,14 +124,17 @@ struct Preferences: Codable, Equatable {
                                   baseURL: config.baseURL, apiKey: key, codexPath: config.codexPath, timeout: 240)
     }
 
-    private static let key = "preferences.v1"
-    static func read() -> Self {
-        guard let data = UserDefaults.standard.data(forKey: key),
-              let stored = try? JSONDecoder().decode(Self.self, from: data) else { return Self() }
+    static func read(from storage: NotebookVault) throws -> Self {
+        var stored = try storage.loadSettings(Self.self) ?? Self()
+        stored.agentAccess = false
         return stored
     }
 
-    func save() {
-        if let data = try? JSONEncoder().encode(self) { UserDefaults.standard.set(data, forKey: Self.key) }
+    func save(to storage: NotebookVault) throws {
+        var stored = self
+        // Per-meeting choices persist. The global permission lasts one launch,
+        // so an interrupted revocation cannot reopen the socket on restart.
+        stored.agentAccess = false
+        try storage.saveSettings(stored)
     }
 }

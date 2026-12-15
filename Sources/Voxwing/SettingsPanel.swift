@@ -230,7 +230,7 @@ private struct AgentSettings: View {
     var body: some View {
         Section {
             Toggle("Allow read-only local agent access", isOn: $app.preferences.agentAccess).disabled(app.demo)
-            Hint("Select meetings below. Any process running as your Mac user can request their summaries, notes and transcripts while enabled. Connected agents may send that text to a cloud model. Audio and voice profiles are excluded.")
+            Hint("For this launch, any process running as your Mac user can read selected meetings’ titles, dates, speakers, summaries, notes and transcripts. Agents may send text to a cloud model. Audio and voice profiles are excluded.")
             if app.preferences.agentAccess {
                 Label(app.agentStatus ? "Listening on a local socket" : "Server stopped",
                       systemImage: app.agentStatus ? "checkmark.circle" : "exclamationmark.triangle")

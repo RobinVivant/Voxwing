@@ -172,7 +172,7 @@ extension Workspace {
     }
 
     func transcribe(_ id: UUID, with writer: Writer? = nil) {
-        guard let note = meeting(id), let vault else { return }
+        guard let note = meeting(id), note.state != .recording, let vault, !demo else { return }
         let snapshot = preferences
         run(id, "Preparing transcript") { [self] in
             let draft: TranscriptDraft
@@ -186,12 +186,10 @@ extension Workspace {
                 draft = try await localDraft(note, preferences: snapshot, cues: [])
             }
             try Task.checkCancellation()
-            guard let current = meeting(id), current.utterances == note.utterances, current.speakers == note.speakers
+            guard let current = meeting(id), current.utterances == note.utterances, current.speakers == note.speakers,
+                  current.recap == note.recap
             else { throw WorkflowError.edited }
-            updateTranscript(id, draft)
-            if let updated = meeting(id) {
-                change(id) { $0.replaceRecap(LocalExtract.recap(for: updated)) }
-            }
+            updateTranscript(id, draft, replacing: true)
             notify("Transcript updated")
             try cleanupAfterSuccess(id)
         }
@@ -205,12 +203,27 @@ extension Workspace {
             profiles: options.matchVoices ? knownVoices : [], cues: cues, removeEcho: options.removeEcho, progress: progress(note.id))
     }
 
-    func updateTranscript(_ id: UUID, _ draft: TranscriptDraft) {
+    func updateTranscript(_ id: UUID, _ draft: TranscriptDraft, replacing: Bool = false) {
         vectors[id] = draft.enrollmentVectors
         change(id) { note in
+            if replacing { note.prepareForNewTranscript() }
             note = draft.applying(to: note)
+            if replacing { note.recap = LocalExtract.recap(for: note) }
+            note.transcriptComplete = note.warnings.isEmpty && !draft.utterances.isEmpty
             note.state = .ready
         }
+        answers[id] = nil
+        answers[libraryChat] = nil
+    }
+
+    func restoreTranscript(_ id: UUID) {
+        guard jobs[id] == nil, session?.id != id else { return }
+        change(id) { $0.restoreTranscript() }
+        vectors[id] = nil
+        answers[id] = nil
+        answers[libraryChat] = nil
+        findText = ""
+        notify("Restored transcript and summary")
     }
 
     /// A completed call can trigger local work. Remote analysis always requires
@@ -246,7 +259,7 @@ extension Workspace {
     func cleanupAfterSuccess(_ id: UUID) throws {
         guard preferences.lifetime == .onTranscript, let note = meeting(id),
               !note.utterances.isEmpty, !note.tracks.isEmpty, note.state == .ready,
-              note.warnings.isEmpty, persist(id) else { return }
+              note.transcriptComplete == true, note.warnings.isEmpty, persist(id) else { return }
         try eraseAudio(id)
     }
 
@@ -259,7 +272,8 @@ extension Workspace {
     }
 
     func generateRecap(_ id: UUID, choice: AnalysisChoice, preferences settings: Preferences) async throws {
-        guard let note = meeting(id), let vault else { return }
+        guard let note = meeting(id), note.state != .recording, let vault else { return }
+        if demo && choice.writer != .extracts { throw IntelligenceFailure.privacy }
         var config = settings
         config.writer = choice.writer
         let summary: Recap
@@ -283,11 +297,16 @@ extension Workspace {
 
     func ask(_ prompt: String, id: UUID, about records: [Meeting], with writer: Writer, notes: Bool) {
         let settings = preferences
-        guard let question = prompt.nonEmpty, !records.isEmpty else { return }
+        guard let question = prompt.nonEmpty, !records.isEmpty, !demo || writer == .extracts,
+              records.allSatisfy({ candidate in
+                  guard let current = meeting(candidate.id), current.state != .recording else { return false }
+                  return writer.isLocal || !current.localOnly
+              }) else { return }
         run(id, "Looking through your meetings") { [self] in
             var config = settings
             config.writer = writer
             let response: String
+            try Task.checkCancellation()
             if let model = try config.configuration() {
                 let engine = NotebookIntelligence(config: model)
                 response = try await engine.ask(question, about: records, mode: writer.isLocal ? .device : .transcript,

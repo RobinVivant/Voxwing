@@ -111,6 +111,8 @@ public struct Recap: Codable, Equatable, Sendable {
     public var items: [RecapItem]
     public var generatedBy: String
     public var createdAt: Date
+    /// Keep a notes-derived overview out of subsequent requests that exclude notes.
+    public var includesNotes: Bool?
     public var isEmpty: Bool { overview.isEmpty && items.isEmpty }
 
     public init(overview: String = "", items: [RecapItem] = [], generatedBy: String = "") {
@@ -119,6 +121,16 @@ public struct Recap: Codable, Equatable, Sendable {
         self.generatedBy = generatedBy
         createdAt = Date()
     }
+}
+
+/// A summary's identity and citation IDs are only meaningful with the
+/// transcript that produced it. A single undo slot preserves that pairing.
+public struct TranscriptRevision: Codable, Equatable, Sendable {
+    let speakers: [Speaker]
+    let utterances: [Utterance]
+    let recap: Recap
+    let previousRecap: Recap?
+    let complete: Bool?
 }
 
 public struct Meeting: Identifiable, Codable, Equatable, Sendable {
@@ -138,6 +150,8 @@ public struct Meeting: Identifiable, Codable, Equatable, Sendable {
     public var notes = ""
     public var recap = Recap()
     public var previousRecap: Recap?
+    public var previousTranscript: TranscriptRevision?
+    public var transcriptComplete: Bool?
     public var tags: [String] = []
     public var pinned = false
     public var archived = false
@@ -200,6 +214,12 @@ public struct Meeting: Identifiable, Codable, Equatable, Sendable {
         for index in recap.items.indices where recap.items[index].citation == lineID && recap.items[index].owner == source {
             recap.items[index].owner = destination
         }
+        if var previous = previousRecap {
+            for index in previous.items.indices where previous.items[index].citation == lineID && previous.items[index].owner == source {
+                previous.items[index].owner = destination
+            }
+            previousRecap = previous
+        }
     }
 
     public func render(_ text: String) -> String {
@@ -213,8 +233,35 @@ public struct Meeting: Identifiable, Codable, Equatable, Sendable {
 
     public mutating func restoreRecap() {
         guard let old = previousRecap else { return }
+        let people = Set(speakers.map(\.id))
+        let lines = Set(utterances.map(\.id))
+        guard old.items.allSatisfy({ item in
+            (item.owner.map(people.contains) ?? true) && (item.citation.map(lines.contains) ?? true)
+        }) else { return }
         previousRecap = recap
         recap = old
+    }
+
+    public mutating func prepareForNewTranscript() {
+        if !utterances.isEmpty || !recap.isEmpty { previousTranscript = revision }
+        recap = Recap()
+        previousRecap = nil
+        transcriptComplete = false
+    }
+
+    public mutating func restoreTranscript() {
+        guard let old = previousTranscript else { return }
+        previousTranscript = revision
+        speakers = old.speakers
+        utterances = old.utterances
+        recap = old.recap
+        previousRecap = old.previousRecap
+        transcriptComplete = old.complete
+    }
+
+    private var revision: TranscriptRevision {
+        TranscriptRevision(speakers: speakers, utterances: utterances, recap: recap,
+                           previousRecap: previousRecap, complete: transcriptComplete)
     }
 
     public mutating func warn(_ warning: String) {
