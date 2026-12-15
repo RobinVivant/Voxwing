@@ -1,0 +1,86 @@
+# Using Voxwing
+
+Start with **Help → Show Example Meeting**. It contains a fictional review you can edit, search and delete. You can also paste this into **File → Paste Transcript** and select **Plain text**.
+
+```text
+[00:04] Jules: We agreed to invite the first 50 testers on Friday.
+[00:12] Maya: I'll fix the sign-in crash on Thursday.
+[00:17] Jules: Who will monitor the weekend reports?
+```
+
+Open **Summary** and click **00:12** beside Maya's task. The transcript opens at her line. A text import has no recording to play.
+
+## Detect a call
+
+Choose **Get started** on the welcome screen. Leave **Offer to record when a call starts** on if you want a prompt. To stay in the menu bar, close the library window. Quit Voxwing to stop monitoring. **Settings → General** offers launch at login and optional global shortcuts.
+
+Voxwing reads Core Audio activity about once a second. It offers to record when the same app uses audio input and output for about three seconds. Recognized apps include Zoom, Teams, FaceTime, Webex, Slack, Discord and common browsers. This is a heuristic. A browser tab testing a microphone can trigger it. A listen-only session or a call split between two apps can be missed.
+
+Under **Settings → Recording** you can include unfamiliar apps, ignore selected bundle IDs or disable detection entirely. A followed call normally stops recording after about 15 seconds without simultaneous input and output. Disable automatic stop if the app often suspends its microphone.
+
+**Record recognized calls after a countdown** is off by default. It requires separate confirmation and microphone authorization. It captures the recognized app and your microphone, uses the local workflow and shows a cancelable countdown. Use it only where you already have permission to record. A reminder for an unfamiliar app or calendar event never starts a recording on its own.
+
+## Make a recording
+
+1. Get everyone's agreement. Choose **Record** from the menu bar or the library.
+2. Select the app, **In person** for the default microphone alone, or **All Mac audio** for other apps' output. With app or Mac audio you can disable your microphone. Whole-app capture can include other tabs. System-wide capture can include notifications and unrelated conversations.
+3. Choose **On this Mac** or a [provider workflow](providers.md). Check **Private** to exclude cloud processing and local agents for this meeting. Confirm the recording and any cloud requests separately.
+4. Allow the requested macOS permissions. Look for activity on each meter. Pause to leave a passage out, or mute the recorded microphone while keeping the other side. Neither control mutes your microphone in the call app.
+5. Bookmark the last 30 seconds or type a timestamped bookmark in **Notes**. Choose **Stop** when finished. Keep the app open while it finishes transcribing and summarizing.
+
+![Live recording with separate microphone and call levels in the fictional example](../assets/screenshot-macos-live.png)
+
+Locking the Mac, switching users, sleeping or quitting stops capture. On return, open the saved meeting and use **Transcript → Transcribe** if processing was interrupted. If you see a warning, check the tracks before deleting anything. Recording uses approximately 115 MB per hour per track.
+
+## Captions and speakers
+
+- **Settings → Speech** shows which Apple Speech languages are ready. **Enable** can download an Apple language asset after confirmation. Enter names or uncommon terms one per line to help Apple Speech.
+- **Speaker separation** and **Parakeet multilingual** are optional local models for completed recordings. Downloading and enabling are separate actions. Parakeet works on saved audio. Apple Speech or the live provider workflow supplies captions during recording.
+- Live text separates the microphone and the other audio source. Different remote speakers can share one live label. To distinguish them after recording, use speaker separation, a transcription model that labels speakers or manual corrections.
+- Click a colored speaker in the summary, transcript or task list. Play a sample when audio is available. Type a name, choose a previous spelling or review a suggested name and its evidence. **Same person as** merges two labels throughout this meeting.
+- If one line belongs to someone else, use its pencil and choose a different or new speaker. This updates task ownership linked to that line. Review the summary wording afterward.
+- With permission, choose **Remember this voice on this Mac** to save a profile for later suggestions. After reopening a meeting, **Prepare voice from saved audio** can recompute it locally when speaker separation is on. A usable profile needs at least three seconds of solo speech from a consistent speaker. Forget it in **Settings → Voices**.
+
+A name alone does not enroll anyone. Voice suggestions can be wrong, especially with crosstalk or poor audio. Check the original words. A clock beside a summary item links to the transcript line the model cited. It does not certify that the interpretation is correct.
+
+## Calendar and name hints
+
+Enable calendar access in **Settings → Recording** for events in the next 24 hours, titles, attendee names and optional one-minute reminders. The app reads events and offers **Join** for recognized meeting links. It never writes to the calendar. Check the selected event when two meetings overlap.
+
+A question addressed to a unique invitee just before a reply can suggest a name. Optional Accessibility access lets Voxwing look for active-speaker labels in the foreground call window of supported Zoom, Teams, FaceTime and Webex apps. Browser pages are excluded. Both features can be left off.
+
+## Review and export
+
+Use **Summarize** to select a template, provider and optional notes. The default local excerpts use simple phrase matching and can miss commitments, especially across languages. Use a configured model for a written recap. Double-check names, dates, decisions and action owners.
+
+**Ask** searches one record. **Ask Voxwing** searches a selected group. Local excerpts return matching passages. A model can write an answer. Click a linked timestamp to inspect its exact line. Missing or ambiguous timestamps remain plain text. Answers stay in memory for the session.
+
+The meeting menu offers **Restore Previous Summary** and **Restore Previous Transcript and Summary** when a prior version exists. Export before running several replacement passes. Click **Share** to copy or save content. JSON excludes voice profiles, earlier versions, invitee lists and unconfirmed name hints. Exported files and the clipboard are unencrypted.
+
+## Keyboard shortcuts
+
+| Action | While using Voxwing | Global, when enabled |
+|---|---|---|
+| Open the library | Click the bird in the menu bar | Control-Option-V |
+| Set up a recording | Command-Shift-R | Control-Option-R also stops a recording |
+| Pause or resume | Command-Shift-P | Control-Option-P |
+| Bookmark the last 30 seconds | Command-Shift-B | Control-Option-B |
+| Mute or unmute the recorded mic | Recording menu | Control-Option-M |
+| New note | Command-N | |
+| Import files | Command-O | |
+| Paste transcript | Command-Shift-V | |
+| Settings | Command-comma | |
+
+## Troubleshooting
+
+| Symptom | What to check |
+|---|---|
+| No prompt | Finish setup. Check ignored apps and the input and output activity. Start manually for listen-only calls. |
+| App missing from the source picker | Start audio in that app, reopen the picker and check again. If a selected app disappears, Voxwing stops instead of widening capture. |
+| Missing microphone or call audio | Check the default input and **System Settings → Privacy & Security → Microphone** and **Screen & System Audio Recording**. Restart the app if macOS asks. Check playback track mutes. |
+| Echo or duplicate words | Use headphones. Try **Reduce duplicate words from speaker echo** for a later pass. |
+| Recorded audio but no text | Check the speech language and available assets, or select an audio model under **Transcribe**. You can import UTF-8 transcripts up to 16 MB. |
+| An imported movie fails | The file needs an audio track that AVFoundation can decode. Try a WAV, M4A, MP3 or MOV file. |
+| The notebook will not open | Unlock your login Keychain. Preserve both the original library directory and the original key. Do not remove either to try to reset the app. |
+
+[Back to Voxwing](../README.md) · [Data handling](privacy.md) · [Provider troubleshooting](providers.md)

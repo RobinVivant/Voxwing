@@ -1,0 +1,44 @@
+name: Bug report
+description: Help reproduce a problem in Voxwing using fictional data.
+title: "[Bug] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Keep real meetings, screenshots of your desktop, provider keys, device IDs and raw logs private.
+        For possible data exposure or unexpected capture, use [private reporting](https://github.com/RobinVivant/Voxwing/security/advisories/new).
+  - type: input
+    id: version
+    attributes:
+      label: Voxwing version or commit and macOS version
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Affected feature
+      options:
+        - Call detection or recording
+        - Live captions or transcription
+        - Speakers and names
+        - Summary, questions or tasks
+        - Imports, exports or search
+        - Provider setup
+        - Local agent access
+        - Build or installation
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Use the built-in example or synthetic input. Include the provider and model ID if relevant.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Expected and observed behavior
+    validations:
+      required: true
